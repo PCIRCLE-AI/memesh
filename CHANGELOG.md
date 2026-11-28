@@ -1,28 +1,30 @@
 # Changelog
 
-All notable changes to MeMesh are documented here. Released entries are
-historical; later entries may correct earlier claims. `[Unreleased]` changes
-are not part of a published npm release yet.
-
 ## [Unreleased]
 
-### Fixed
+## [4.13.0]
 
-- Codex sessions now produce session insights like Claude sessions do, built from Codex's own record of each command and file change: tool calls, files changed, commands run and failed commands. A failure that Codex printed but did not record as a command is reported too, by a best-effort match that can occasionally miss a failure or count one twice. Previously every Codex session was skipped as too little activity. Files written under the temporary folders (`/tmp`, `/private/tmp`, `/var/folders`) are not remembered as edited files: not those Codex changes with its patch tool, and not shell writes in Codex or Claude sessions. A session insight lists at most 30 edited file names and counts the rest.
+### Memory and continuation
 
-## [4.13.0] — 2026-11-02
+- Retrieve memories by ID with `recall({ ids: [...] })`, `memesh recall --ids`, or HTTP `POST /v1/recall`. Scope and response limits apply. ID retrieval and assistant citations count toward memory use once per active session. Memory-use statistics start a new reporting window after upgrade and the saved ranking data are preserved.
+- Session startup shows recent conversation titles and task context. Related prompts can include up to two matching memories within 4 KiB.
+- Codex can show recent shell activity when a new session starts in the same worktree. It reports an unobserved return as unknown. Confirm the effects before repeating the operation.
+- MeMesh captures conversations by default. Use `forget` to remove a stored memory. Remembering an archived entry again replaces its old content and retains the original project when no project tag is given. Backup restoration still follows the selected merge strategy.
 
-### Added
+### Conversation messaging
 
-- Retrieve memories by ID with `recall({ ids: [...] })` or `memesh recall --ids`, within the caller's project scope and existing size limits. HTTP `POST /v1/recall` also accepts `ids`.
-- Retrieving a session-injected memory by ID counts toward ranking like citing it. Each memory is credited once while the session is active, including resumes. After more than a day of inactivity, reinjection may start a new counting window; old transcript entries are not counted again.
+- Use `discover`, `send`, `read` and `status` to exchange tasks, questions, review requests and results between registered conversations. The complete envelope is limited to 8,000 UTF-8 bytes. Known offline recipients can receive pending messages when they resume.
+- The new store migrates up to 14 days of legacy messages with their IDs and audit history. It retires the old graph tables only after a successful copy and keeps the archives. The old HTTP endpoint returns `410 Gone`.
+- Join a MeMesh network to send explicit messages between computers. The memory database stays local. See the [conversation messaging guide](docs/platforms/agent-messaging.md).
 
-### Changed
+### Installation and updates
 
-- Agent guidance and the remember and learn tool descriptions now say what to record: outcomes and reasons with relevant filenames and numbers, no repeated confirmations, and never secrets or personal data.
-- Memory usage now counts assistant citations and ID retrievals, including sessions with few tool calls. Citation markers inside tool output no longer count as assistant citations. Session usage statistics restart because the counting rules changed. The restart can happen again while an older and a newer version share the same `~/.memesh`. Memory ranking data is not affected.
-- Recall results, including HTTP responses, now carry a `data_notice` field reminding agents to treat stored content as reference data, and ID retrievals display detected conflicts in terminal output.
-- `memesh doctor` renames "Memory citation rate" to "Memory use rate", since it now counts retrievals as well as citations.
+- MeMesh supports Node.js 22.23.5+, 24.22.3+ or 26.13.1+ within those major versions.
+- Automatic updates verify npm provenance and back up memories. The npm-global updater applies locked dependencies and restores the previous version if installation fails.
+- Windows users with npm-global 4.12.0 must install 4.13.0 once with npm. See the [installation and update guide](llms-install.md#updates).
+- `memesh doctor --journey` checks memory and messaging in an isolated folder. Your memory database is never opened. A manual run reads the saved result and replaces it only if the prior result is valid.
+- `memesh setup` and `memesh setup --check` honor `CLAUDE_CONFIG_DIR` when locating and checking Claude Code.
+- `memesh repair` verifies recovered data before replacing a damaged database.
 
 ## [4.12.0] — 2026-11-01
 
@@ -1053,7 +1055,7 @@ to npm. The previous public release is 4.9.4.
   host and is drained, once, at session end and shutdown; turns still queued
   when the budget runs out are logged rather than dropped in silence. Hermes
   writes are stamped `metadata.provenance.source_host: "hermes"` and reach the
-  graph through the new `memesh hermes capture-session|capture-turn` CLI, whose
+  graph through Hermes's `capture-session` (removed in 4.13.0) and `capture-turn` CLI, whose
   payload travels on stdin. A contract test drives the real provider against a
   real `memesh serve`, so the plugin can no longer drift from the API envelope
   unnoticed.
@@ -2969,7 +2971,7 @@ reported something that was not true.
   Python `MemoryProvider` ABC) and OpenClaw (TypeScript memory-capability
   plugin). Both integrate at the same tier as their respective framework's
   built-in memory backends — not HTTP bridges. Hermes guide includes four
-  real pitfalls from a live dgx94 deployment; OpenClaw guide documents the
+  real pitfalls from a live deployment; OpenClaw guide documents the
   confirmed contract from the LanceDB reference plugin. Both added to README's
   native-integration section and the platform comparison table in
   `docs/platforms/README.md`. GitHub topics updated to include `hermes-agent`
@@ -2986,7 +2988,7 @@ reported something that was not true.
   `@pcircle/openclaw-memory-memesh`.
 
 - **Hermes Agent reference plugin implementation.** The live-tested Python
-  `MemoryProvider` from the dgx94 deployment now ships in-repo at
+  `MemoryProvider` from a live deployment now ships in-repo at
   `extensions/hermes-memesh/` (`__init__.py` + `plugin.yaml` + `README.md`).
   Includes the session-boundary hooks (`on_pre_compress`, `on_session_end`,
   `on_session_switch`) with the synchronous-archive fix for the
