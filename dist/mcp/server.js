@@ -32980,6 +32980,8 @@ import path2 from "node:path";
 import childProcess from "node:child_process";
 var SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
+$phase = 'startup'
+$role = 'input'
 try {
   $null = Import-Module -Name ([IO.Path]::Combine($PSHOME, 'Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1')) -ErrorAction Stop
   $reader = [IO.StreamReader]::new([Console]::OpenStandardInput(), [Text.Encoding]::ASCII, $false, 1024, $false)
@@ -33077,11 +33079,13 @@ try {
     $keys = Rule-Keys $actual $isContainer
     if ($keys -ne $expected) { throw 'rights changed' }
   }
+  $phase = 'input-acl'
   foreach ($file in $request.paths) {
     if ($request.readOnly) { Assert-Private (Read-Acl $file) }
     else { Protect-Path $file }
   }
   if ($request.writableDirectory) {
+    $phase = 'write-probe'
     $probe = [IO.Path]::Combine($request.writableDirectory, '.memesh-write-' + [Guid]::NewGuid().ToString('N'))
     $stream = $null
     try {
@@ -33095,7 +33099,9 @@ try {
     $name = $request.messageDatabaseName
     if ($name -eq '' -or $name -in @('.', '..') -or [IO.Path]::GetFileName($name) -cne $name) { throw 'invalid database name' }
     $files = @()
+    $phase = 'locate-file'
     foreach ($suffix in @('', '-wal', '-shm')) {
+      $role = if ($suffix -eq '') { 'db' } else { $suffix.Substring(1) }
       $file = [IO.Path]::Combine($request.writableDirectory, $name + $suffix)
       try { $attributes = [IO.File]::GetAttributes($file) }
       catch {
@@ -33108,18 +33114,63 @@ try {
         [Console]::Out.Write('{"ok":true,"requiresRealpath":true}')
         return
       }
-      $files += $file
+      $files += @{ path = $file; role = $role }
     }
-    foreach ($file in $files) { Protect-Path $file }
+    $phase = 'file-acl'
+    foreach ($file in $files) {
+      $role = $file.role
+      Protect-Path $file.path
+    }
     [Console]::Out.Write('{"ok":true,"requiresRealpath":false}')
     return
   }
   [Console]::Out.Write('{"ok":true}')
 } catch {
-  [Console]::Out.Write('{"ok":false}')
+  [Console]::Out.Write(('{{"ok":false,"phase":"{0}","role":"{1}","type":"{2}","hresult":{3}}}' -f
+    $phase, $role, $_.Exception.GetBaseException().GetType().Name,
+    $_.Exception.GetBaseException().HResult.ToString([Globalization.CultureInfo]::InvariantCulture)))
   exit 1
 }
 `;
+var aclPhases = /* @__PURE__ */ new Set(["startup", "input-acl", "write-probe", "locate-file", "file-acl"]);
+var aclRoles = /* @__PURE__ */ new Set(["input", "db", "wal", "shm"]);
+var aclErrorTypes = /* @__PURE__ */ new Set([
+  "ArgumentException",
+  "DirectoryNotFoundException",
+  "FileNotFoundException",
+  "InvalidOperationException",
+  "IOException",
+  "RuntimeException",
+  "SecurityException",
+  "UnauthorizedAccessException",
+  "Win32Exception"
+]);
+function windowsPermissionFailure(cause) {
+  if (cause instanceof SyntaxError)
+    return "invalid PowerShell response";
+  if (!cause || typeof cause !== "object")
+    return void 0;
+  const { code, stdout } = cause;
+  if (code === "ETIMEDOUT")
+    return "PowerShell check timed out";
+  if (code === "ENOENT" || code === "EACCES")
+    return "PowerShell could not start";
+  if (code === "ENOBUFS")
+    return "PowerShell response exceeded its limit";
+  if (typeof stdout !== "string" || !stdout || stdout.length > 4096)
+    return void 0;
+  try {
+    const detail = JSON.parse(stdout);
+    if (detail?.ok !== false || !aclPhases.has(detail.phase) || !aclRoles.has(detail.role))
+      return void 0;
+    const type = aclErrorTypes.has(detail.type) ? detail.type : "native error";
+    const hr = detail.hresult;
+    const hresult = Number.isInteger(hr) && hr >= -2147483648 && hr <= 2147483647 ? ` (${hr})` : "";
+    return `${detail.phase}/${detail.role}: ${type}${hresult}`;
+  } catch {
+    return "invalid PowerShell response";
+  }
+}
 function makeWindowsPathsPrivate(targets, writableDirectory, timeout) {
   runWindowsPermissionCheck(targets, writableDirectory, false, timeout);
 }
@@ -33169,7 +33220,9 @@ function runWindowsPermissionScript(request, timeout = 15e3) {
     }
     return reply;
   } catch (cause) {
-    throw Object.assign(new Error("Cannot verify private Windows permissions; use a writable folder owned by your Windows account.", { cause }), { code: "MEMESH_PRIVATE_PATH" });
+    const detail = windowsPermissionFailure(cause);
+    const message = "Cannot verify private Windows permissions; use a writable folder owned by your Windows account.";
+    throw Object.assign(new Error(detail ? `${message} ${detail}.` : message, { cause }), { code: "MEMESH_PRIVATE_PATH" });
   }
 }
 

@@ -56,6 +56,32 @@ describe('Windows permissions bridge', () => {
     expect(exec).toHaveBeenCalledTimes(1);
   });
 
+  it('reports the failed ACL phase and file role without printing the subprocess text', () => {
+    vi.stubEnv('SystemRoot', 'C:\\Windows');
+    const outcome = { ok: false, phase: 'file-acl', role: 'wal', type: 'FileNotFoundException', hresult: -2147024894 };
+    const exec = vi.spyOn(childProcess, 'execFileSync').mockImplementation(() => {
+      throw Object.assign(new Error('private runner detail'), {
+        stdout: JSON.stringify({ ...outcome, path: 'private operand' }), stderr: 'private diagnostic', status: 1,
+      });
+    });
+    let error: unknown;
+    try { makeWindowsPathsPrivate([directory()]); } catch (cause) { error = cause; }
+    expect(error).toMatchObject({ code: 'MEMESH_PRIVATE_PATH' });
+    expect(String(error)).toContain('file-acl/wal: FileNotFoundException (-2147024894)');
+    expect(String(error)).not.toContain('private runner detail');
+    expect(String(error)).not.toContain('private operand');
+    expect(String(error)).not.toContain('private diagnostic');
+    expect(exec).toHaveBeenCalledOnce();
+  });
+
+  it('reports a PowerShell timeout and still refuses the path', () => {
+    vi.stubEnv('SystemRoot', 'C:\\Windows');
+    vi.spyOn(childProcess, 'execFileSync').mockImplementation(() => {
+      throw Object.assign(new Error('controlled timeout'), { code: 'ETIMEDOUT' });
+    });
+    expect(() => makeWindowsPathsPrivate([directory()])).toThrow(/PowerShell check timed out/);
+  });
+
   it('does not launch a process for absent optional SQLite sidecars', () => {
     const exec = vi.spyOn(childProcess, 'execFileSync');
     makeWindowsPathsPrivate([path.join(directory(), 'absent.db')]);

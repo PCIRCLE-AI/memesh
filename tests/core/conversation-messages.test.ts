@@ -63,7 +63,7 @@ describe('Windows message-store ACL subprocess contract', () => {
     const script = Buffer.from((exec.mock.calls[0][1] as string[])[4], 'base64').toString('utf16le');
     const probe = script.indexOf('$stream.WriteByte(0)');
     const findFiles = script.indexOf("foreach ($suffix in @('', '-wal', '-shm'))");
-    const protectFiles = script.indexOf('foreach ($file in $files) { Protect-Path $file }');
+    const protectFiles = script.indexOf('Protect-Path $file.path');
     expect(probe).toBeGreaterThan(script.indexOf('foreach ($file in $request.paths) {'));
     expect(findFiles).toBeGreaterThan(probe);
     expect(protectFiles).toBeGreaterThan(findFiles);
