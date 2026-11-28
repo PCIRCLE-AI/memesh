@@ -218,8 +218,8 @@
     },
     {
       "path": "scripts/hooks/_generated/task-state.js",
-      "sha256": "704649a68aa75fa3196d87d177fcfb3b64f97c5b838eaaf03e0d408b7519ef70",
-      "bytes": 8256
+      "sha256": "6e7e599bd24aa159411621954e311ba2830d8ef9f005afb44e6b5c4d36fdc0da",
+      "bytes": 9377
     },
     {
       "path": "scripts/hooks/_generated/time-utils.js",
@@ -273,8 +273,8 @@
     },
     {
       "path": "scripts/hooks/codex-plan-activity.js",
-      "sha256": "19dbfe14cc42e737916b297746604f603010a0d952fc39dc24ea8f37a2f9fdc8",
-      "bytes": 4881
+      "sha256": "68c644a456fce805e50aca5fce93758948f2f20180b17a2bfd6bbab8bd7edcf0",
+      "bytes": 4808
     },
     {
       "path": "scripts/hooks/guard-check.js",
@@ -303,8 +303,8 @@
     },
     {
       "path": "scripts/hooks/session-start.js",
-      "sha256": "7305709958ae964a6414eaad4a6a87339351c645d5713dc5863c6237e4ec3d44",
-      "bytes": 99708
+      "sha256": "30f6e9562e5ae3fe3e536509416b17694e7cd8afedcce2d68fe8c47362938cc5",
+      "bytes": 98431
     },
     {
       "path": "scripts/hooks/session-summary.js",

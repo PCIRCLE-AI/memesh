@@ -37,6 +37,32 @@
 
 import { jsonStringLiteral, projectLabel, sliceWholeChars } from './work-topology.js';
 import { redactShownTogether } from './paths.js';
+import { filedUnder, projectTagsOf, resolveProjectMemoryName } from '../storage/memory-mutation.js';
+import type { MemeshDatabase } from '../storage/sqlite.js';
+
+/** Read the first scoped task under the current project id or its checkout aliases. */
+export function readScopedTaskState(db: MemeshDatabase, project: string, aliases: readonly string[]): { state: TaskState; corrupted: boolean } {
+  const ids = [...new Set([project, ...aliases])];
+  const hasStatus = db.prepare('PRAGMA table_info(entities)').all().some(column => column.name === 'status');
+  const select = db.prepare(`SELECT id, metadata FROM entities WHERE name = ? ${hasStatus ? "AND status = 'active'" : ''}`);
+  for (const id of ids) {
+    const name = resolveProjectMemoryName(db, taskStateName(id), project, ids);
+    const row = select.get(name) as { id: number; metadata: string | null } | undefined;
+    if (!row) continue;
+    const tags = projectTagsOf(db, row.id);
+    if (tags.length > 0 && filedUnder(tags, project, ids) === undefined) continue;
+    if (!row.metadata) break;
+
+    let metadata: unknown;
+    try {
+      metadata = JSON.parse(row.metadata);
+    } catch {
+      return { state: {}, corrupted: true };
+    }
+    return { state: parseTaskState(metadata), corrupted: false };
+  }
+  return { state: {}, corrupted: false };
+}
 
 /** The entity type. Already listed in work-topology's WORK_LAYER_TYPES. */
 export const TASK_STATE_TYPE = 'task-state';

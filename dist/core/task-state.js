@@ -1,5 +1,31 @@
 import { jsonStringLiteral, projectLabel, sliceWholeChars } from './work-topology.js';
 import { redactShownTogether } from './paths.js';
+import { filedUnder, projectTagsOf, resolveProjectMemoryName } from '../storage/memory-mutation.js';
+export function readScopedTaskState(db, project, aliases) {
+    const ids = [...new Set([project, ...aliases])];
+    const hasStatus = db.prepare('PRAGMA table_info(entities)').all().some(column => column.name === 'status');
+    const select = db.prepare(`SELECT id, metadata FROM entities WHERE name = ? ${hasStatus ? "AND status = 'active'" : ''}`);
+    for (const id of ids) {
+        const name = resolveProjectMemoryName(db, taskStateName(id), project, ids);
+        const row = select.get(name);
+        if (!row)
+            continue;
+        const tags = projectTagsOf(db, row.id);
+        if (tags.length > 0 && filedUnder(tags, project, ids) === undefined)
+            continue;
+        if (!row.metadata)
+            break;
+        let metadata;
+        try {
+            metadata = JSON.parse(row.metadata);
+        }
+        catch {
+            return { state: {}, corrupted: true };
+        }
+        return { state: parseTaskState(metadata), corrupted: false };
+    }
+    return { state: {}, corrupted: false };
+}
 export const TASK_STATE_TYPE = 'task-state';
 export const TASK_STATE_FIELDS = ['goal', 'next', 'blocked', 'done'];
 export const MAX_FIELD_CHARS = 300;

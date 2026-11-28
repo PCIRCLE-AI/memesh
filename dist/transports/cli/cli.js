@@ -5706,8 +5706,10 @@ var init_knowledge_graph = __esm({
         if (wasArchived) {
           releaseCompressedRecord(this.db, entityId);
           this.db.prepare("UPDATE entities SET status = 'active' WHERE name = ?").run(name);
-          if (opts?.observations?.length)
-            this.clearEntityData(name);
+          if (opts?.observations?.length) {
+            const preserveProject = !opts.tags?.some((tag) => tag.startsWith("project:"));
+            this.clearEntityData(name, { preserveProject });
+          }
         }
         const prevObs = isNewEntity ? [] : this.db.prepare("SELECT content FROM observations WHERE entity_id = ? ORDER BY id").all(entityId);
         if (!isNewEntity && !wasArchived) {
@@ -6123,14 +6125,14 @@ var init_knowledge_graph = __esm({
           this.trackAccess(results.map((e) => e.id));
         return results;
       }
-      clearEntityData(name) {
+      clearEntityData(name, { preserveProject = false } = {}) {
         this.db.transaction(() => {
           const row = this.db.prepare("SELECT id, title FROM entities WHERE name = ?").get(name);
           if (!row)
             return;
           const prevObsText = indexedObservationText(this.db, row.id);
           this.db.prepare("DELETE FROM observations WHERE entity_id = ?").run(row.id);
-          this.db.prepare("DELETE FROM tags WHERE entity_id = ?").run(row.id);
+          this.db.prepare("DELETE FROM tags WHERE entity_id = ? AND (? = 0 OR tag NOT LIKE 'project:%')").run(row.id, Number(preserveProject));
           this.rebuildFts(row.id, name, prevObsText, row.title);
         }).immediate();
       }
@@ -33798,6 +33800,30 @@ var init_repo_state = __esm({
 });
 
 // dist/core/task-state.js
+function readScopedTaskState(db2, project, aliases) {
+  const ids = [.../* @__PURE__ */ new Set([project, ...aliases])];
+  const hasStatus = db2.prepare("PRAGMA table_info(entities)").all().some((column) => column.name === "status");
+  const select = db2.prepare(`SELECT id, metadata FROM entities WHERE name = ? ${hasStatus ? "AND status = 'active'" : ""}`);
+  for (const id of ids) {
+    const name = resolveProjectMemoryName(db2, taskStateName(id), project, ids);
+    const row = select.get(name);
+    if (!row)
+      continue;
+    const tags = projectTagsOf(db2, row.id);
+    if (tags.length > 0 && filedUnder(tags, project, ids) === void 0)
+      continue;
+    if (!row.metadata)
+      break;
+    let metadata;
+    try {
+      metadata = JSON.parse(row.metadata);
+    } catch {
+      return { state: {}, corrupted: true };
+    }
+    return { state: parseTaskState(metadata), corrupted: false };
+  }
+  return { state: {}, corrupted: false };
+}
 function taskStateName(project) {
   return `${TASK_STATE_TYPE}:${project}`;
 }
@@ -33976,6 +34002,7 @@ var init_task_state = __esm({
     "use strict";
     init_work_topology();
     init_paths();
+    init_memory_mutation();
     TASK_STATE_TYPE = "task-state";
     TASK_STATE_FIELDS = ["goal", "next", "blocked", "done"];
     MAX_FIELD_CHARS = 300;
@@ -33992,32 +34019,8 @@ var init_task_state = __esm({
 });
 
 // dist/core/task-state-store.js
-function readState(name) {
-  const row = getDatabase().prepare("SELECT metadata FROM entities WHERE name = ? AND status = 'active'").get(name);
-  if (!row?.metadata)
-    return { state: {}, corrupted: false };
-  let parsed;
-  try {
-    parsed = JSON.parse(row.metadata);
-  } catch {
-    return { state: {}, corrupted: true };
-  }
-  return { state: parseTaskState(parsed), corrupted: false };
-}
 function readProjectState(project, ids) {
-  const db2 = getDatabase();
-  const exists2 = db2.prepare("SELECT id FROM entities WHERE name = ? AND status = 'active'");
-  const projectIds = [.../* @__PURE__ */ new Set([project, ...ids ?? (project === getProjectName() ? getProjectIds() : [])])];
-  for (const id of projectIds) {
-    const name = resolveProjectMemoryName(db2, taskStateName(id), project, projectIds);
-    const row = exists2.get(name);
-    if (!row)
-      continue;
-    const tags = projectTagsOf(db2, row.id);
-    if (tags.length === 0 || filedUnder(tags, project, projectIds) !== void 0)
-      return readState(name);
-  }
-  return { state: {}, corrupted: false };
+  return readScopedTaskState(getDatabase(), project, ids ?? (project === getProjectName() ? getProjectIds() : []));
 }
 function getTaskState(project, ids) {
   const resolved = project ?? getProjectName();
@@ -34096,7 +34099,6 @@ var init_task_state_store = __esm({
     init_knowledge_graph();
     init_paths();
     init_operations();
-    init_memory_mutation();
     init_title();
     init_task_state();
     TaskStateUnreadableError = class extends Error {

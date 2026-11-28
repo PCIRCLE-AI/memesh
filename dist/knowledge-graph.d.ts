@@ -50,7 +50,9 @@ export declare class KnowledgeGraph {
     listByProject(project: string, limit?: number, includeArchived?: boolean, namespace?: string, offset?: number): Entity[];
     private listRecentInScope;
     private listRecentByTag;
-    clearEntityData(name: string): void;
+    clearEntityData(name: string, { preserveProject }?: {
+        preserveProject?: boolean | undefined;
+    }): void;
     archiveEntity(name: string): {
         archived: boolean;
         name?: string;

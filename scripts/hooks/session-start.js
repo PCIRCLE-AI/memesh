@@ -34,7 +34,6 @@ import {
   recordHookOutcome,
   summarizeHookOutcomes,
   HOOK_OUTCOMES_FILENAME,
-  parseTaskState,
   readRepoState,
   dispatchAutoUpdate,
   claimUpdatePrompt,
@@ -59,7 +58,6 @@ import {
   WORK_PACKAGE_NOTICE,
   readHookConfigResult,
   HOOK_CONFIG_UNREADABLE_REASON,
-  taskStateName,
   writePrivateJsonAtomic,
   assertWindowsHookStateDirectory,
   openWindowsHookState,
@@ -80,8 +78,7 @@ import { hasTables, MEMORY_READ_TABLES } from './_generated/schema.js';
 import { handoffView } from './_generated/session-handoff.js';
 import { buildOpeningContext, MAX_OPENING_CONTEXT_BYTES } from './_generated/work-topology.js';
 import { readSnippets, selectBriefingPools, toTopologyEntity } from './_generated/briefing-pools.js';
-import { taskStateUnreadableMessage } from './_generated/task-state.js';
-import { resolveProjectMemoryName, projectTagsOf, filedUnder } from './_generated/memory-mutation.js';
+import { readScopedTaskState, taskStateUnreadableMessage } from './_generated/task-state.js';
 import { continuationLines, continuationTaskKey } from './_generated/continuation.js';
 
 const require = createRequire(import.meta.url);
@@ -1385,31 +1382,8 @@ process.stdin.on('end', async () => {
         // Read from metadata, not from the observation trail: observations
         // are the CHANGE history, and picking "the current goal" out of them
         // means guessing which line is newest. Metadata holds one answer.
-        // Legacy read-only schemas predate status; keep those readable.
-        const taskStatusFilter = db.prepare('PRAGMA table_info(entities)').all().some(column => column.name === 'status')
-          ? "AND status = 'active'" : '';
-        // The first of the checkout's ids that has a record (the current one first), as task_state reads it.
-        const taskRowStmt = db.prepare(`SELECT id, metadata FROM entities WHERE name = ? ${taskStatusFilter}`);
-        let taskRow;
-        for (const id of projectIds) {
-          const name = resolveProjectMemoryName(db, taskStateName(id), projectName, projectIds);
-          const row = taskRowStmt.get(name);
-          if (!row) continue;
-          const tags = projectTagsOf(db, row.id);
-          if (tags.length === 0 || filedUnder(tags, projectName, projectIds) !== undefined) {
-            taskRow = row;
-            break;
-          }
-        }
-        // Whole conversation messages are delivered by the separately declared messages.js hook.
-        let taskMetadata = null;
-        let taskCorrupted = false;
-        if (taskRow?.metadata) {
-          try { taskMetadata = JSON.parse(taskRow.metadata); }
-          catch { taskCorrupted = true; }
-        }
+        const { state: taskState, corrupted: taskCorrupted } = readScopedTaskState(db, projectName, projectIds);
         if (taskCorrupted) record({ outcome: 'error', reason: 'task-state: stored record is not valid JSON' });
-        const taskState = parseTaskState(taskMetadata);
         taskKey = continuationTaskKey(taskState);
         taskContextLines = taskCorrupted
           ? [`task state for ${jsonStringLiteral(projectLabel(projectName))}: ${taskStateUnreadableMessage(projectName)}`]

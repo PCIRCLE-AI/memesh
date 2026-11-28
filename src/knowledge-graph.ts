@@ -655,7 +655,10 @@ export class KnowledgeGraph {
         .run(name);
       // A new write starts the memory over: what was forgotten does not come back with it. A call that brings no
       // content (an import's restore of an archived memory) only makes it active again.
-      if (opts?.observations?.length) this.clearEntityData(name);
+      if (opts?.observations?.length) {
+        const preserveProject = !opts.tags?.some(tag => tag.startsWith('project:'));
+        this.clearEntityData(name, { preserveProject });
+      }
     }
 
     // For existing entities, capture current obs text to delete the old FTS
@@ -1483,10 +1486,10 @@ export class KnowledgeGraph {
   }
 
   /**
-   * Clear all observations and tags for an entity without deleting the entity row.
-   * Used by overwrite import to start fresh before re-adding data.
+   * Clear observations and tags without deleting the entity row.
+   * Reactivation can keep the project tag when the caller supplies none.
    */
-  clearEntityData(name: string): void {
+  clearEntityData(name: string, { preserveProject = false } = {}): void {
     this.db.transaction(() => {
       const row = this.db
         .prepare('SELECT id, title FROM entities WHERE name = ?')
@@ -1503,7 +1506,8 @@ export class KnowledgeGraph {
       // These four writes are a single act. A throw between the observation
       // delete and the FTS rebuild must leave both source and index unchanged.
       this.db.prepare('DELETE FROM observations WHERE entity_id = ?').run(row.id);
-      this.db.prepare('DELETE FROM tags WHERE entity_id = ?').run(row.id);
+      this.db.prepare("DELETE FROM tags WHERE entity_id = ? AND (? = 0 OR tag NOT LIKE 'project:%')")
+        .run(row.id, Number(preserveProject));
       // Rebuild FTS with empty content (removes old indexed text). title is
       // untouched by this method, so the same value goes in on both sides.
       this.rebuildFts(row.id, name, prevObsText, row.title);

@@ -2,38 +2,10 @@ import { getDatabase } from '../db.js';
 import { KnowledgeGraph } from '../knowledge-graph.js';
 import { getProjectIds, getProjectName, redactSecretList } from './paths.js';
 import { remember } from './operations.js';
-import { filedUnder, projectTagsOf, resolveProjectMemoryName } from '../storage/memory-mutation.js';
 import { truncateTitle } from './title.js';
-import { TASK_STATE_TYPE, TASK_STATE_FIELDS, taskStateName, taskStateUnreadableMessage, parseTaskState, mergeTaskState, } from './task-state.js';
-function readState(name) {
-    const row = getDatabase()
-        .prepare("SELECT metadata FROM entities WHERE name = ? AND status = 'active'")
-        .get(name);
-    if (!row?.metadata)
-        return { state: {}, corrupted: false };
-    let parsed;
-    try {
-        parsed = JSON.parse(row.metadata);
-    }
-    catch {
-        return { state: {}, corrupted: true };
-    }
-    return { state: parseTaskState(parsed), corrupted: false };
-}
+import { TASK_STATE_TYPE, TASK_STATE_FIELDS, taskStateName, taskStateUnreadableMessage, readScopedTaskState, mergeTaskState, } from './task-state.js';
 function readProjectState(project, ids) {
-    const db = getDatabase();
-    const exists = db.prepare("SELECT id FROM entities WHERE name = ? AND status = 'active'");
-    const projectIds = [...new Set([project, ...(ids ?? (project === getProjectName() ? getProjectIds() : []))])];
-    for (const id of projectIds) {
-        const name = resolveProjectMemoryName(db, taskStateName(id), project, projectIds);
-        const row = exists.get(name);
-        if (!row)
-            continue;
-        const tags = projectTagsOf(db, row.id);
-        if (tags.length === 0 || filedUnder(tags, project, projectIds) !== undefined)
-            return readState(name);
-    }
-    return { state: {}, corrupted: false };
+    return readScopedTaskState(getDatabase(), project, ids ?? (project === getProjectName() ? getProjectIds() : []));
 }
 export class TaskStateUnreadableError extends Error {
     project;

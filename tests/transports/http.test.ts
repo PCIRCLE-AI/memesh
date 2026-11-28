@@ -185,6 +185,22 @@ describe('HTTP Transport: GET /v1/health', () => {
 // ── Remember ─────────────────────────────────────────────────────────────────
 
 describe('HTTP Transport: POST /v1/remember', () => {
+  it('keeps the project when an archived memory is remembered again', async () => {
+    const name = 'http-scoped-archive';
+    const saved = await req('POST', '/v1/remember', {
+      name, type: 'note', tags: ['project:http-scope', 'old-tag'], observations: ['before'],
+    });
+    expect(saved.status).toBe(200);
+    const forgotten = await req('POST', '/v1/forget', { name });
+    expect(forgotten.status).toBe(200);
+    const revived = await req('POST', '/v1/remember', { name, observations: ['after'] });
+    expect(revived.status).toBe(200);
+
+    const memory = new KnowledgeGraph(getDatabase()).getEntity(name);
+    expect(memory?.tags).toEqual(['project:http-scope']);
+    expect(memory?.observations).toEqual(['after']);
+  });
+
   it('stores entity and returns stored=true', async () => {
     const res = await req('POST', '/v1/remember', { name: 'http-alpha', type: 'note' });
     expect(res.status).toBe(200);

@@ -3,8 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { continuationLines } from '../../src/core/continuation.js';
+import { continuationLines, continuationTaskKey } from '../../src/core/continuation.js';
 import { getProjectName } from '../../src/core/paths.js';
+import { setTaskState } from '../../src/core/task-state-store.js';
+import { closeDatabase, openDatabase } from '../../src/db.js';
 
 describe('Codex plan activity hook', () => {
   it('stores native current step for the thread and workspace, then clears completion', () => {
@@ -67,9 +69,14 @@ describe('Codex plan activity hook', () => {
       runGit('init');
       runGit('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'First');
       runGit('worktree', 'add', '--detach', sibling);
-      const project = getProjectName(workspace);
-      expect(getProjectName(sibling)).toBe(project);
-      const lines = (cwd = workspace, id = nextSession) => continuationLines(project, cwd, id).join('\n');
+      const pathProject = getProjectName(workspace);
+      openDatabase(dbPath);
+      const task = setTaskState({ project: pathProject, patch: { goal: 'Verify the first candidate' } }).state;
+      runGit('remote', 'add', 'origin', 'https://example.invalid/fixtures/continuation.git');
+      const project = getProjectName(sibling);
+      expect(project).not.toBe(pathProject);
+      const key = continuationTaskKey(task);
+      const lines = (cwd = workspace, id = nextSession) => continuationLines(project, cwd, id, key).join('\n');
       hook('PreToolUse', 'disabled', workspace, undefined, { MEMESH_AUTO_CAPTURE: 'false' });
       expect(lines()).toBe('');
       hook('PreToolUse', 'first');
@@ -79,6 +86,7 @@ describe('Codex plan activity hook', () => {
       expect(lines()).toContain('liveness are unknown');
       expect(lines(sibling)).toBe('');
       expect(lines(workspace, session)).toBe('');
+      expect(continuationLines(project, workspace, nextSession, continuationTaskKey({ goal: 'A different task' }))).toEqual([]);
       const operations = path.join(dir, 'data/codex-plan-activity');
       const bucket = path.join(operations, fs.readdirSync(operations)[0]);
       const record = path.join(bucket, fs.readdirSync(bucket)[0]);
@@ -89,6 +97,7 @@ describe('Codex plan activity hook', () => {
       runGit('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'Second');
       expect(lines()).toContain('belongs to an older revision');
     } finally {
+      closeDatabase();
       vi.unstubAllEnvs();
       fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }

@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { lstatSync, realpathSync, renameSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { ensurePrivateDir, getDbPath, getMemeshDirFromDbPath, getProjectName, hookErrorReason, hookMessageSessionId, isAutoCaptureEnabled, isCodexHost, openMemeshDb, parseTaskState, recordHookOutcome, SKIP_REASONS, taskStateName, writePrivateJson, writePrivateJsonAtomic } from './_shared.js';
+import { ensurePrivateDir, getDbPath, getMemeshDirFromDbPath, getProjectIds, getProjectName, hookErrorReason, hookMessageSessionId, isAutoCaptureEnabled, isCodexHost, openMemeshDb, recordHookOutcome, SKIP_REASONS, writePrivateJson, writePrivateJsonAtomic } from './_shared.js';
 import { pruneSessionState } from './_stop-notes.js';
 import { isValidCodexThreadId } from './_generated/codex-session-principal.js';
 import { continuationTaskKey, continuationWrite, pruneContinuation } from './_generated/continuation.js';
+import { readScopedTaskState } from './_generated/task-state.js';
 
 function privateActivityDirectory(directory) {
   const existing = lstatSync(directory, { throwIfNoEntry: false });
@@ -12,12 +13,11 @@ function privateActivityDirectory(directory) {
   ensurePrivateDir(directory);
 }
 
-function currentTaskKey(project) {
+function currentTaskKey(project, cwd) {
   try {
     const db = openMemeshDb(getDbPath(), { readOnly: true });
     try {
-      const row = db.prepare("SELECT metadata FROM entities WHERE name = ? AND status = 'active'").get(taskStateName(project));
-      return row?.metadata ? continuationTaskKey(parseTaskState(JSON.parse(row.metadata))) : undefined;
+      return continuationTaskKey(readScopedTaskState(db, project, getProjectIds(cwd)).state);
     } finally { db.close(); }
   } catch { return undefined; }
 }
@@ -49,7 +49,7 @@ process.stdin.on('end', () => {
       if (!isAutoCaptureEnabled()) { record('skipped', SKIP_REASONS.autoCaptureOff); return; }
       const project = getProjectName(data.cwd);
       const returned = data.hook_event_name === 'PostToolUse';
-      const task = returned ? undefined : currentTaskKey(project);
+      const task = returned ? undefined : currentTaskKey(project, data.cwd);
       const operation = continuationWrite(project, data.cwd, data.session_id, data.turn_id, data.tool_use_id, returned, task);
       if (operation) {
         privateActivityDirectory(join(getMemeshDirFromDbPath(), 'codex-plan-activity'));

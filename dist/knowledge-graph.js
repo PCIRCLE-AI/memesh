@@ -243,8 +243,10 @@ export class KnowledgeGraph {
             this.db
                 .prepare("UPDATE entities SET status = 'active' WHERE name = ?")
                 .run(name);
-            if (opts?.observations?.length)
-                this.clearEntityData(name);
+            if (opts?.observations?.length) {
+                const preserveProject = !opts.tags?.some(tag => tag.startsWith('project:'));
+                this.clearEntityData(name, { preserveProject });
+            }
         }
         const prevObs = isNewEntity
             ? []
@@ -727,7 +729,7 @@ export class KnowledgeGraph {
             this.trackAccess(results.map((e) => e.id));
         return results;
     }
-    clearEntityData(name) {
+    clearEntityData(name, { preserveProject = false } = {}) {
         this.db.transaction(() => {
             const row = this.db
                 .prepare('SELECT id, title FROM entities WHERE name = ?')
@@ -736,7 +738,8 @@ export class KnowledgeGraph {
                 return;
             const prevObsText = indexedObservationText(this.db, row.id);
             this.db.prepare('DELETE FROM observations WHERE entity_id = ?').run(row.id);
-            this.db.prepare('DELETE FROM tags WHERE entity_id = ?').run(row.id);
+            this.db.prepare("DELETE FROM tags WHERE entity_id = ? AND (? = 0 OR tag NOT LIKE 'project:%')")
+                .run(row.id, Number(preserveProject));
             this.rebuildFts(row.id, name, prevObsText, row.title);
         }).immediate();
     }

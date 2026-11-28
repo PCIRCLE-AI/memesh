@@ -1,3 +1,8 @@
+import type { MemeshDatabase } from '../storage/sqlite.js';
+export declare function readScopedTaskState(db: MemeshDatabase, project: string, aliases: readonly string[]): {
+    state: TaskState;
+    corrupted: boolean;
+};
 export declare const TASK_STATE_TYPE = "task-state";
 export declare const TASK_STATE_FIELDS: readonly ["goal", "next", "blocked", "done"];
 export type TaskStateField = (typeof TASK_STATE_FIELDS)[number];

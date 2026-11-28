@@ -16,14 +16,13 @@ import { getDatabase } from '../db.js';
 import { KnowledgeGraph } from '../knowledge-graph.js';
 import { getProjectIds, getProjectName, redactSecretList } from './paths.js';
 import { remember } from './operations.js';
-import { filedUnder, projectTagsOf, resolveProjectMemoryName } from '../storage/memory-mutation.js';
 import { truncateTitle } from './title.js';
 import {
   TASK_STATE_TYPE,
   TASK_STATE_FIELDS,
   taskStateName,
   taskStateUnreadableMessage,
-  parseTaskState,
+  readScopedTaskState,
   mergeTaskState,
   type TaskState,
   type TaskStateField,
@@ -45,43 +44,8 @@ export interface SetTaskStateResult {
   changed: TaskStateField[];
 }
 
-/**
- * What is on disk for a project: the parsed state, or `corrupted` when the
- * stored metadata is not JSON. Tri-state on purpose — "{}" and "unreadable"
- * are different facts and each caller decides what to do with the second.
- */
-function readState(name: string): { state: TaskState; corrupted: boolean } {
-  const row = getDatabase()
-    .prepare("SELECT metadata FROM entities WHERE name = ? AND status = 'active'")
-    .get(name) as { metadata: string | null } | undefined;
-  if (!row?.metadata) return { state: {}, corrupted: false };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(row.metadata);
-  } catch {
-    return { state: {}, corrupted: true };
-  }
-  // A well-formed value of the wrong SHAPE is parseTaskState's call: it keeps
-  // the fields it can use and drops the rest.
-  return { state: parseTaskState(parsed), corrupted: false };
-}
-
-/**
- * The state of the first of a project's ids that has a record: the current id, then
- * the ids its checkout was filed under before (`getProjectIds`, or the caller's).
- */
 function readProjectState(project: string, ids?: readonly string[]): { state: TaskState; corrupted: boolean } {
-  const db = getDatabase();
-  const exists = db.prepare("SELECT id FROM entities WHERE name = ? AND status = 'active'");
-  const projectIds = [...new Set([project, ...(ids ?? (project === getProjectName() ? getProjectIds() : []))])];
-  for (const id of projectIds) {
-    const name = resolveProjectMemoryName(db, taskStateName(id), project, projectIds);
-    const row = exists.get(name) as { id: number } | undefined;
-    if (!row) continue;
-    const tags = projectTagsOf(db, row.id);
-    if (tags.length === 0 || filedUnder(tags, project, projectIds) !== undefined) return readState(name);
-  }
-  return { state: {}, corrupted: false };
+  return readScopedTaskState(getDatabase(), project, ids ?? (project === getProjectName() ? getProjectIds() : []));
 }
 
 /** Thrown when unreadable metadata cannot be read or verified as a no-op. */
@@ -109,7 +73,7 @@ export function getTaskState(project?: string, ids?: readonly string[]): { proje
  * and the write's own answer (MCP `task_state` with fields, `memesh task
  * --goal … --json`) show a state stored before the write-time redaction, so
  * it is redacted here. The write path reads the stored record through
- * `readState` directly, so a restatement still compares against — and
+ * `readScopedTaskState` directly, so a restatement still compares against — and
  * overwrites — the raw row.
  */
 function redactedState(state: TaskState): TaskState {
