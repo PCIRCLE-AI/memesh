@@ -450,7 +450,10 @@ Foreign key cascades: deleting an entity automatically deletes its observations,
 
 ## Hook Architecture
 
-Hook commands are defined in `hooks/hooks.json`: nine run at Claude Code lifecycle events, while the separate Codex SessionStart/SessionEnd lifecycle registers and retires eligible ordinary Codex CLI sessions. The Codex plugin declares its commands inline in `.codex-plugin/plugin.json` so it does not parse Claude's Mod-only `modules` field. It includes the shared `messages.js` command and adds two Codex-only PostToolUse commands (`codex-busy-message-notice.js` and `codex-plan-activity.js`); a parity test checks the shared commands.
+Claude Code loads nine commands from `hooks/hooks.json`. Codex declares its
+hooks in `.codex-plugin/plugin.json`. The shared `messages.js` registers eligible
+Codex CLI conversations. Codex also has hooks for busy message delivery and
+worktree-scoped shell activity. A parity test checks shared commands.
 
 ### Hook Commands (9 hooks)
 

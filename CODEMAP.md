@@ -160,9 +160,9 @@ The same `operations.ts` memory functions run identically from all three transpo
 
 - Tests: `tests/` mirrors `src/`. Run `node scripts/run-tests-isolated.mjs` (throwaway HOME; forks pool, one worker).
   Cross-hook contract gate: `tests/hooks/hook-output-contract.test.ts` (validates every hook's stdout against the real Claude Code contract).
-- Owner-run live checks (never CI): `scripts/qa/live-journey.mjs` — `npm run qa:live-journey -- --host codex|claude`
-  drives a real Codex thread or an interactive Claude channel session and requires model-visible proof.
-  Its pure half is pinned by `tests/qa/live-journey.test.ts`; the contract is in `docs/platforms/agent-messaging.md`.
+- Local live checks live in `scripts/qa/live-journey.mjs`. Use `--core-only` for
+  isolated product journeys or `--conversation-pair` for prompt-driven Claude
+  and Codex delivery. The full host matrix is defined in `scripts/lib/live-journey-contract.mjs`.
 - Release gates, in the order a release meets them: `verify:release` (called by `qa:pre-release`
   below) now ends with `npm run check:entry-points-start`
   (`scripts/check-entry-points-start.mjs`), which spawns every `package.json` bin and every
@@ -173,7 +173,7 @@ The same `operations.ts` memory functions run identically from all three transpo
   sequence `prepublishOnly` runs, named once. `scripts/smoke-packed-upgrade.mjs` derives every
   upgrade path it proves from `package.json` and the registry (`scripts/lib/upgrade-matrix.mjs`)
   instead of pinning a version pair. `npm run release:finish` (`scripts/finish-release.mjs`) runs
-  `qa:pre-release` itself and blocks on its exit code, and requires a `qa:live-journey` receipt
+  `qa:pre-release` itself and blocks on its exit code, and requires a full live-journey receipt
   under `.qa/` for both Codex and Claude (separate `<host>-report.json` files), each
   `PASS`, clean-tree, and naming the exact commit being released
   (`scripts/lib/release-preconditions.mjs`'s

@@ -6,14 +6,16 @@
 
 MeMesh helps AI coding agents share context, exchange tasks and review results, and leave clear handoffs across sessions. Shared memory keeps your preferences, project decisions, and lessons available without explaining them again each time.
 
-- **Coordinate registered conversations.** Exchange tasks, questions, review requests and results. Both Claude and Codex plugin manifests declare the conversation hooks; native delivery and wakeup require separate host-specific evidence.
+- **Coordinate registered conversations.** Exchange tasks, questions, review requests and results with agents on this computer or a joined MeMesh network.
 - **Share project context.** Agents on the same computer can reuse project decisions and lessons instead of starting from scratch.
 - **Leave a clear handoff.** Record the goal, next step, and blockers for the next session to check before continuing.
 - **Keep useful memory.** Save preferences, decisions, and lessons so they remain available across sessions and tools. Decisions, lessons and preferences are found in every project, labelled with the project they came from; each project's commits and session notes stay in that project.
 
-By default, memories live in one file on your computer: `~/.memesh/knowledge-graph.db`. MeMesh needs no separate AI model. Automatic reminders depend on the host integration; a handoff is context, not a guarantee that a task will restart itself.
+By default, memories live in `~/.memesh/knowledge-graph.db` on your computer. MeMesh needs no separate AI model.
 
 ## Install
+
+Put a supported [Node.js](https://nodejs.org) on `PATH`: 26.13.1 or later in the 26.x line (recommended), 24.22.3 or later in 24.x, or 22.23.5 or later in 22.x.
 
 **Claude Code** — run these inside Claude Code, then restart it:
 
@@ -29,9 +31,9 @@ codex plugin marketplace add PCIRCLE-AI/memesh
 codex plugin add memesh@pcircle-memesh
 ```
 
-**Hermes Agent** — follow the [MeMesh memory provider guide](docs/platforms/hermes-agent.md) to connect Hermes for memory recall and capture.
+**Hermes Agent** — follow the [MeMesh memory provider guide](https://github.com/PCIRCLE-AI/memesh/blob/main/docs/platforms/hermes-agent.md) to connect Hermes for memory recall and capture.
 
-To use the command-line tools too, install [Node.js](https://nodejs.org) 26.13.1 or later in the 26.x line (recommended), 24.22.3 or later in 24.x, or 22.23.5 or later in 22.x, then run:
+For the command-line tools, run:
 
 ```bash
 npm install -g @pcircle/memesh
@@ -44,19 +46,21 @@ If `memesh doctor` reports database damage, stop your AI tools and run `memesh r
 
 **Updates are automatic.** MeMesh installs new releases by itself (every version) after checking the release's provenance and backing up your database. It waits up to three days for running sessions to end; after that it may update while they are still running. It is on by default when HOME matches the system account home (or no account-home entry exists), including containers and other database locations. CI and a different test/sandbox HOME default to off; an explicit setting in that environment can enable it, while an account-level off always wins. Turn it off with `memesh config set autoUpdate off`; update right now with `memesh update`; repair a damaged plugin with `memesh update --reinstall`; `memesh doctor` shows what it did.
 
+**Windows npm-global 4.12.0:** Install 4.13.0 once with npm after it becomes available. [Upgrade instructions](llms-install.md#updates)
+
 `PCIRCLE-AI/memesh` is the GitHub repository that supplies the marketplace. `memesh@pcircle-memesh` selects the `memesh` plugin from the `pcircle-memesh` marketplace.
 
-## Conversation messaging (source candidate)
+## Conversation messaging
 
 Use one session to implement a change and another to review it, ask questions, or report results. MeMesh conversation messages use four actions: discover an address, send a typed body, read one addressed message, and inspect status/audit. The body is untrusted data.
 
-1. Use registered conversations with matching MeMesh database settings. Both plugin manifests declare the SessionStart/UserPromptSubmit message hook. Its Codex-shaped private wire flow is checked; actual native-host/model delivery still requires separate verification.
+1. Use matching MeMesh database settings on the same computer. For cross-computer messages, join a MeMesh network.
 2. Run `memesh message discover` and choose an address actually listed; do not guess one.
-3. Send text only through stdin: `printf '%s' 'Please review this.' | memesh message send --recipient <address> --kind review_request --payload-stdin`. The recipient uses `memesh message read --message-id <id>` and can reply with `--reply-to <id>`.
+3. In Bash, send text through stdin: `printf '%s' 'Please review this.' | memesh message send --recipient 'ADDRESS_FROM_DISCOVER' --kind review_request --payload-stdin`. The recipient uses `memesh message read --message-id MESSAGE_ID` and can reply with `--reply-to <id>`.
 
-`queued` does not mean delivered, read, replied, accepted, or completed. Native wakeup and cross-machine conversation delivery remain under development.
+`queued` means the message is saved. Check `memesh message status` for delivery, read and reply events. Supported hooks can surface pending messages when a conversation resumes within the retention window.
 
-[Setup, routing, and receipt details](docs/platforms/agent-messaging.md)
+[Setup, PowerShell examples, and delivery states](docs/platforms/agent-messaging.md)
 
 ## Keep context between sessions
 
@@ -70,13 +74,13 @@ Ask your agent in plain language:
 
 MeMesh remembers by default. To remove a specific stored memory, ask the agent to find it and use `forget`; ordinary conversation capture continues normally.
 
-Claude Code's plugin provides automatic capture and reminders. The Codex plugin can provide context at session start once its hooks are allowed to run; other capture behavior varies by host. You can also ask the agent to store or look up memories directly.
+The Claude Code plugin captures conversations automatically. The Codex plugin can provide context at session start once its hooks are allowed to run. You can also ask the agent to store or look up memories directly.
 
-SessionStart/UserPromptSubmit hooks render complete pending conversation messages. Claude Stop and Codex Bash-tool hooks also carry whole messages; delivery is recorded only after successful output. Memory hooks no longer publish legacy principal addresses or inbox-action instructions. These private hook checks do not prove native wakeup or model reading.
+**Continue interrupted work in Codex.** Open a new session in the same worktree with the plugin hooks enabled and say “Continue.” The briefing shows your saved goal and any recent shell request it observed there. Without an observed return, the result and whether the process is still running are unknown. If you see a return, check the result and effects before marking the task complete or rerunning the command.
 
 MeMesh 4.11.0 and later add `/memesh-memories` in Claude Code to view and edit project memories. Claude Desktop edits inside the pane; terminal Claude Code and Codex use a native form. In Codex, ask `$memesh` to find and edit a memory. Fill only the title or paragraphs you want to change, leaving other fields blank. Save reads back the stored result; Cancel saves nothing. Unsupported hosts keep the existing conversation workflow.
 
-[Full tool and command reference](docs/api/API_REFERENCE.md) · [Agent messaging](docs/platforms/agent-messaging.md) · [How it works](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
+[Full tool and command reference](https://github.com/PCIRCLE-AI/memesh/blob/main/docs/api/API_REFERENCE.md) · [Agent messaging](docs/platforms/agent-messaging.md) · [How it works](https://github.com/PCIRCLE-AI/memesh/blob/main/docs/ARCHITECTURE.md) · [Contributing](https://github.com/PCIRCLE-AI/memesh/blob/main/CONTRIBUTING.md)
 
 <details>
 <summary>Tools and integration details</summary>
@@ -116,7 +120,7 @@ are eligible too. Turn the prompt part off with `memesh config set promptRecall 
 through the MeMesh Mod, and in Codex through MCP/native forms. There is no
 standalone Web Dashboard.
 
-**Scored Ranking** — relevance (30%) + recency (25%) + frequency (18%) + confidence (17%) + recall impact (10%). See the [architecture](docs/ARCHITECTURE.md) for details.
+**Scored Ranking** — relevance (30%) + recency (25%) + frequency (18%) + confidence (17%) + recall impact (10%). See the [architecture](https://github.com/PCIRCLE-AI/memesh/blob/main/docs/ARCHITECTURE.md) for details.
 
 ## The fine print
 

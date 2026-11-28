@@ -72,14 +72,20 @@ upgrade Node before continuing.
 npm install -g @pcircle/memesh
 ```
 
-Expected: exits without error; `memesh`, `memesh-mcp` and `memesh-http` are
-now in `$(npm prefix -g)/bin/`. No compiler is involved and no install script
-runs.
+Expected: exits without error and `memesh`, `memesh-mcp` and `memesh-http` resolve
+on `PATH`. npm places the commands under its global prefix on Windows and under
+`bin/` in that prefix on macOS and Linux.
 
 After installation, run `memesh doctor`. To probe the **installed** message MCP plus its bundled host-adapter imports (rather than only checking a manifest hash), opt in explicitly:
 
 ```
 MEMESH_DOCTOR_PROBE_MESSAGE_CAPABILITY=1 memesh doctor
+```
+
+On Windows PowerShell:
+
+```powershell
+cmd.exe /d /c "set MEMESH_DOCTOR_PROBE_MESSAGE_CAPABILITY=1&& memesh doctor"
 ```
 
 This probe does not exercise a real host session and never wakes a stopped
@@ -88,8 +94,8 @@ HTTP messaging: `discover`, `send`, `read`, and `status` are its only actions.
 Use `send --recipient <id> --kind <task|question|review_request|result>
 --payload-stdin`; body text is stdin-only and host identity supplies the
 sender. The full rendered envelope is limited to 8,000 UTF-8 bytes. Unknown
-recipients and oversized sends are rejected and audited; known offline
-recipients are queued. `queued` is not delivery or a reply.
+recipients are rejected before storage. An oversized send to a known recipient
+is rejected and audited. Known offline recipients are queued. `queued` is not delivery or a reply.
 
 Messages and audit events remain for 14 days, with one undelivered notice after
 a day. `read --message-id <id>` records delivery/read and `status --json` shows
@@ -105,8 +111,7 @@ Messages and audit events are retained for 14 days. The retired HTTP message end
 
 ## 3. Codex CLI
 
-Install from the Codex plugin marketplace for zero-config MCP tools and the
-SessionStart/SessionEnd companion lifecycle:
+Install the Codex plugin to get the MCP tools and session hooks:
 
 ```
 codex plugin marketplace add PCIRCLE-AI/memesh
@@ -114,8 +119,8 @@ codex plugin add memesh@pcircle-memesh
 ```
 
 The plugin manifest starts its bundled `dist/mcp/server.js` directly from the
-plugin cache. It does not need a global `memesh-mcp` command or a manual
-`codex mcp add` entry.
+plugin cache. Restart Codex and allow MeMesh's hooks to run. SessionStart brings
+in your briefing and registers eligible CLI conversations for messaging.
 
 **Verify**:
 
@@ -134,7 +139,9 @@ stdio command manually:
 codex mcp add memesh -- memesh-mcp
 ```
 
-This writes `[mcp_servers.memesh]` into `~/.codex/config.toml`.
+This writes `[mcp_servers.memesh]` into `~/.codex/config.toml`. With MCP only,
+ask for `briefing` at the start of a session. Automatic startup context and
+native messaging depend on host hooks.
 
 ### Refresh a damaged plugin cache
 
@@ -187,6 +194,7 @@ npm-global installs, the Claude Code plugin and the Codex plugin are all covered
   the release commit; the Codex plugin is installed from a self-contained bundle.
 - **Manual npm installs** resolve dependency ranges; only the verified updater applies the release's `memesh-lock.json` pins.
 - **Windows and npm-global 4.12.0**: Once 4.13.0 is available on npm, get the user's approval and run `npm install -g @pcircle/memesh@4.13.0` once. Use `memesh update` for later releases.
+- **Claude Code plugin on Windows**: Repair or update from a shell with Bash on `PATH`. The updater reports an error if Bash is unavailable.
 - **See what it did**: `memesh doctor` (row "Automatic updates").
 - **Update right now**: `memesh update` (same checks, no waiting).
 - **Turn it off**: `memesh config set autoUpdate off`, or set the environment

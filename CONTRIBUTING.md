@@ -100,17 +100,12 @@ Dashboard and its browser-review gate were removed in 4.11.0. Native Mod or MCP
 form changes still need independent review and evidence at the affected host;
 reuse valid evidence for unchanged behavior.
 
-`release:finish` requires separate v4 live receipts for both hosts on the exact
-clean commit, produced within the previous 24 hours. The Claude receipt comes
-from `npm run qa:live-journey -- --host claude --out
-.qa/claude-report.json`. The Codex receipt must come from an installed-plugin
-SessionStart lifecycle run and include registration, lease renewal, resume-
-generation supersession, model-visible delivery, disconnect, and durable
-offline fallback. The ordinary `--host codex` journey installs the candidate
-plugin into a caller-created disposable authenticated `CODEX_HOME`, verifies
-the installed cache bytes, and exercises its real SessionStart/SessionEnd
-lifecycle; the narrower account-free harness mode cannot satisfy that gate. See
-[`docs/platforms/agent-messaging.md`](docs/platforms/agent-messaging.md#repeatable-owner-run-live-checks).
+`release:finish` requires separate Claude and Codex v5 live receipts for the
+exact clean release commit, produced within the previous 24 hours. The
+`qa:live-journey` runner currently supports `--core-only` and
+`--conversation-pair`. The latter exercises prompt-driven delivery with both
+hosts. The full per-host paths must cover idle wakeup, busy delivery, offline
+resume and disconnect before they can produce release receipts.
 
 `npm run qa:post-release` is the half a fresh-clone gate cannot do: it asks the
 registry whether the version is published at the selected tag (`latest` by

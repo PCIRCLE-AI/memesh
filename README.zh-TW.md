@@ -6,14 +6,16 @@
 
 MeMesh 讓程式開發 AI 共用背景、交換任務與審查結果，並在不同對話間留下清楚的交接。共享記憶則保留你的偏好、專案決策和過去的教訓，讓你不必每次重新解釋。
 
-- **已登記對話之間分工。** 交換任務、問題、審查請求與結果。Claude 與 Codex plugin manifest 都已宣告對話 hooks；原生送達與叫醒仍需各宿主的實際證據。
+- **已登記對話之間分工。** 同一台電腦或同一個 MeMesh 網路中的 agent 可交換任務、問題、審查請求與結果。
 - **共用專案背景。** 同一台電腦上的 agent 可沿用專案決策和教訓，不必每次從頭了解。
 - **留下清楚的交接。** 記錄目標、下一步與阻擋，供下一個對話確認後接續。
 - **保留有用的記憶。** 儲存偏好、決策和教訓，讓不同對話與工具都能查找。決策、教訓和偏好在所有專案都找得到，並標明來自哪個專案；各專案的 commit 紀錄和對話摘要只留在原專案。
 
-記憶預設存放在你電腦上的單一檔案：`~/.memesh/knowledge-graph.db`。MeMesh 不另跑 AI 模型。自動提醒依工具整合而定；交接提供背景，不代表任務一定會自動接續。
+記憶預設存放在你電腦的 `~/.memesh/knowledge-graph.db`。MeMesh 不另跑 AI 模型。
 
 ## 安裝
+
+請先將支援的 [Node.js](https://nodejs.org) 放在 `PATH` 上：26.13.1 以上的 26.x 版本（建議）、24.22.3 以上的 24.x 版本，或 22.23.5 以上的 22.x 版本。
 
 **Claude Code** — 在 Claude Code 輸入以下指令，完成後重新啟動：
 
@@ -29,9 +31,9 @@ codex plugin marketplace add PCIRCLE-AI/memesh
 codex plugin add memesh@pcircle-memesh
 ```
 
-**Hermes Agent** — 依 [MeMesh 記憶整合指南](docs/platforms/hermes-agent.md)連接 Hermes，即可使用記憶查找與擷取功能。
+**Hermes Agent** — 依 [MeMesh 記憶整合指南](https://github.com/PCIRCLE-AI/memesh/blob/main/docs/platforms/hermes-agent.md)連接 Hermes，即可使用記憶查找與擷取功能。
 
-若也需要命令列工具，先安裝 [Node.js](https://nodejs.org) 26.13.1 以上的 26.x 版本（建議）、24.22.3 以上的 24.x 版本，或 22.23.5 以上的 22.x 版本，再執行：
+若也需要命令列工具，執行：
 
 ```bash
 npm install -g @pcircle/memesh
@@ -42,19 +44,21 @@ memesh doctor
 
 若 `memesh doctor` 回報資料庫損毀，先關閉 AI 工具，再執行 `memesh repair`。它會保存核對過的損毀副本、救援可讀記憶，檢查新檔後才替換；系統 `sqlite3` 無法使用時會改用內建 Node 救援。也可用 `memesh repair --from-backup` 還原最新且通過檢查的記憶備份。完成後重新開啟 AI 工具。
 
+**Windows 上透過 npm 全域安裝的 4.12.0** 請等 4.13.0 上架後，用 npm 升級一次。[更新指南](llms-install.md#updates)
+
 `PCIRCLE-AI/memesh` 是提供 marketplace 的 GitHub 儲存庫；`memesh@pcircle-memesh` 表示從 `pcircle-memesh` marketplace 安裝 `memesh` 插件。
 
-## 對話訊息（source 候選）
+## 對話訊息
 
 一個 session 實作，另一個審查、提問或回報結果。MeMesh 對話訊息只有四個動作：尋找地址、送出有類型的本文、讀取一則收件訊息，以及查看狀態／稽核；本文一律是不受信任資料。
 
-1. 使用資料庫設定相同且已登記的對話。兩個插件皆已宣告 SessionStart／UserPromptSubmit 訊息 hook；Codex 格式的私有往返流程已驗，真正原生 host／模型交付仍待另驗。
+1. 同機對話請使用相同的 MeMesh 資料庫設定。跨機傳送前，先加入同一個 MeMesh 網路。
 2. 執行 `memesh message discover`，只使用確實列出的地址，不猜測收件者。
-3. 只從 stdin 傳本文：`printf '%s' '請審查這項變更。' | memesh message send --recipient <address> --kind review_request --payload-stdin`。收件者用 `memesh message read --message-id <id>` 讀取，並可用 `--reply-to <id>` 回覆。
+3. 在 Bash 中從 stdin 傳本文：`printf '%s' '請審查這項變更。' | memesh message send --recipient 'ADDRESS_FROM_DISCOVER' --kind review_request --payload-stdin`。收件者用 `memesh message read --message-id MESSAGE_ID` 讀取，並可用 `--reply-to <id>` 回覆。
 
-`queued` 不代表已送達、已讀、已回覆、已接受或已完成。原生叫醒與新對話跨機交付仍在開發中。
+`queued` 表示訊息已保存。可用 `memesh message status` 查看送達、已讀與回覆。在保留期限內恢復對話時，支援的 hooks 可顯示待收訊息。
 
-[設定、路由與收據詳情](docs/platforms/agent-messaging.md)
+[設定、PowerShell 範例與送達狀態](docs/platforms/agent-messaging.md)
 
 ## 保留跨對話的背景
 
@@ -68,13 +72,13 @@ memesh doctor
 
 MeMesh 預設會記住。要移除某筆已存記憶，可請 agent 找出那筆記憶並執行 `forget`；一般對話仍照常保存。
 
-Claude Code 插件提供自動記錄和提醒。Codex 插件在獲准執行 hooks 後，可以在對話開始時帶入記憶；其他自動記錄行為依工具而異。你也可以直接請 agent 儲存或查找記憶。
+Claude Code 插件會自動記錄對話。Codex 插件獲准執行 hooks 後，可在對話開始時帶入記憶。你也可以直接請 agent 儲存或查找記憶。
 
-SessionStart／UserPromptSubmit、Claude Stop 與 Codex Bash 工具後的 hook 都會帶入完整待收訊息，成功輸出後才記錄交付。記憶 hooks 不再公布舊 principal 地址或舊收件指令；原生叫醒與模型收讀仍待驗。保留的 HTTP 協定另行處理。詳見[訊息指南](docs/platforms/agent-messaging.md)。
+**在 Codex 接續中斷的工作。** 在同一工作樹開新對話，確認插件 hooks 已啟用，然後說「繼續」。開場會顯示你保存的目標及 MeMesh 在該工作樹觀察到的近期 shell 請求。沒觀察到回傳時，結果和程序是否還在執行都未知。看到回傳時，先核對實際結果與效果，再判斷是否完成或需要重跑。
 
 MeMesh 4.11.0 起在 Claude Code 新增 `/memesh-memories` 入口，可查看及修改專案記憶。Claude Desktop 在面板內編輯；終端 Claude Code 與 Codex 使用原生表單。Codex 可請 `$memesh` 查找並編輯記憶。只填要改的標題或段落，留白保留原文。儲存後讀回結果，取消不寫入；不支援的宿主仍可用原本的對話操作。
 
-[完整工具與指令說明](docs/api/API_REFERENCE.md) · [Agent 訊息](docs/platforms/agent-messaging.md) · [運作方式](docs/ARCHITECTURE.md) · [參與開發](CONTRIBUTING.md)
+[完整工具與指令說明](https://github.com/PCIRCLE-AI/memesh/blob/main/docs/api/API_REFERENCE.md) · [Agent 訊息](docs/platforms/agent-messaging.md) · [運作方式](https://github.com/PCIRCLE-AI/memesh/blob/main/docs/ARCHITECTURE.md) · [參與開發](https://github.com/PCIRCLE-AI/memesh/blob/main/CONTRIBUTING.md)
 
 <details>
 <summary>工具與整合細節</summary>
@@ -106,7 +110,7 @@ MeMesh 4.11.0 起在 Claude Code 新增 `/memesh-memories` 入口，可查看及
 Claude Code 插件共有 9 個 hook 指令；Codex 插件另有 2 個 Codex 專用的 hook。MeMesh 不掃描你的話判斷儲存意圖，由 agent 依你的話自己判斷。每個 session 開場帶入有上限的記憶全貌與近期使用者對話標題；提問命中已存記憶時，最多兩筆記憶的內容會一起帶入，整段連同資料提示與 `[mem:id]` 編號合計不超過 4 KiB（UTF-8）。開場標題不代表內容已讀；內容超量會明示截取，附上可用 `recall` 讀取的編號。標題含 pending、blocked 或等待也可取回。提問帶入可用 `memesh config set promptRecall false` 關閉。
 記憶介面在 Claude Code／Claude Desktop Code 使用 MeMesh Mod，Codex 使用 MCP／原生表單；不再提供獨立 Web Dashboard。
 
-排序權重：相關性 30%、新近程度 25%、使用頻率 18%、信心 17%、回憶影響 10%。詳見[架構說明](docs/ARCHITECTURE.md)。
+排序權重：相關性 30%、新近程度 25%、使用頻率 18%、信心 17%、回憶影響 10%。詳見[架構說明](https://github.com/PCIRCLE-AI/memesh/blob/main/docs/ARCHITECTURE.md)。
 
 ## 細節
 
