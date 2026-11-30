@@ -38,6 +38,7 @@ import {
   readClaudeBusyStop,
   readClaudeChannelReady,
   readClaudeChannelTurn,
+  readNativeTranscript,
   readCodexFallbackMessage,
   readCodexResumedMessages,
   readCodexQueuedReply,
@@ -108,6 +109,49 @@ const THREAD = '01a05ead-98e8-7091-a770-81f7339d3b29';
 const MESSAGE_ID = 'b234ba88-fe4b-4f75-98b2-259c17097f41';
 const DELIVERY_ID = '92f1bda2-5bd9-4da3-86f6-f083253a7ed1';
 const SENTINEL = 'codex-4f19ab27';
+
+describe.skipIf(process.platform === 'win32')('native transcript file boundary', () => {
+  const dirs: string[] = [];
+  const fixture = () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'memesh-native-transcript-')));
+    dirs.push(root);
+    return { root, file: path.join(root, 'transcript.jsonl') };
+  };
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+
+  it('waits for a complete recording and refuses an oversized one', () => {
+    const { root, file } = fixture();
+    expect(readNativeTranscript(file, root)).toBeNull();
+    fs.writeFileSync(file, '{"text":"完成"}');
+    expect(readNativeTranscript(file, root)).toBeNull();
+    fs.appendFileSync(file, '\n');
+    expect(readNativeTranscript(file, root)).toBe('{"text":"完成"}\n');
+    fs.truncateSync(file, 8 * 1024 * 1024 + 1);
+    expect(() => readNativeTranscript(file, root)).toThrow(/oversized/);
+  });
+
+  it('refuses links and any descriptor that differs from the listed file', () => {
+    const { root, file } = fixture();
+    const other = path.join(root, 'other.jsonl');
+    fs.writeFileSync(other, '{}\n');
+    fs.symlinkSync(other, file);
+    expect(() => readNativeTranscript(file, root)).toThrow(/Unsafe/);
+    fs.unlinkSync(file);
+    fs.linkSync(other, file);
+    expect(() => readNativeTranscript(file, root)).toThrow(/Unsafe/);
+    fs.unlinkSync(file);
+    fs.writeFileSync(file, '{}\n');
+    const open = fs.openSync.bind(fs);
+    const alternate = vi.spyOn(fs, 'openSync').mockImplementationOnce((_file, flags) => open(other, flags));
+    try {
+      expect(() => readNativeTranscript(file, root)).toThrow(/Unsafe/);
+    } finally {
+      alternate.mockRestore();
+    }
+  });
+});
 
 /** `codex exec --json` output, in the shape a real turn emits it. */
 function codexTurn(

@@ -1537,14 +1537,44 @@ export function findCodexRollout(codexHome, threadId) {
   return walk(root);
 }
 
+/** Read a bounded native recording through the same descriptor whose identity was checked. */
+export function readNativeTranscript(file, root) {
+  if (!file.startsWith(`${root}${path.sep}`) || path.resolve(file) !== file) {
+    throw new Error('Native transcript is outside the isolated profile');
+  }
+  let fd;
+  try {
+    const listed = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    if (!listed) return null;
+    if (!listed.isFile() || fs.realpathSync(file) !== file) throw new Error('Unsafe native transcript path');
+
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const opened = fs.fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.dev !== listed.dev || opened.ino !== listed.ino
+      || opened.uid !== BigInt(process.getuid()) || opened.nlink !== 1n || opened.size > 8n * 1024n * 1024n) {
+      throw new Error('Unsafe or oversized native transcript');
+    }
+    const bytes = Buffer.alloc(Number(opened.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = fs.readSync(fd, bytes, offset, bytes.length - offset, offset);
+      if (count === 0) return null;
+      offset += count;
+    }
+    const text = bytes.toString('utf8');
+    return text.endsWith('\n') ? text : null;
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 function readBoundCodexRollout(codexHome, workspace, id, file = findCodexRollout(codexHome, id)) {
   if (!file) return null;
-  const real = fs.realpathSync(file);
-  if (!real.startsWith(`${codexHome}${path.sep}sessions${path.sep}`) || fs.statSync(real).size > 8 * 1024 * 1024) {
-    throw new Error('Native rollout is outside the isolated profile or exceeds its recording bound');
-  }
-  const text = fs.readFileSync(real, 'utf8');
-  if (!text.endsWith('\n')) return null;
+  const text = readNativeTranscript(file, path.join(codexHome, 'sessions'));
+  if (text === null) return null;
   const events = text.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
   const meta = events.find(event => event.type === 'session_meta')?.payload;
   if (!meta) return null;
@@ -3048,14 +3078,9 @@ async function runClaudeChannelRoundTrips(journey, { turn, status, registration,
     receiver ??= registration({ pid: child.pid }, 'claude-code');
     if (!receiver) return null;
     if (!/^[a-f0-9-]{36}$/i.test(receiver.id)) throw new Error('Invalid native Claude session ID');
-    const root = path.join(claudeHome, 'projects');
-    const file = path.join(root, workspace.replace(/[^a-zA-Z0-9]/g, '-'), `${receiver.id}.jsonl`);
-    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
-    if (!stat) return null;
-    if (!stat.isFile() || stat.uid !== process.getuid() || stat.size > 8 * 1024 * 1024
-      || fs.realpathSync(file) !== file) throw new Error('Unsafe or oversized native Claude transcript');
-    const text = fs.readFileSync(file, 'utf8');
-    if (!text.endsWith('\n')) return null;
+    const root = path.join(claudeHome, 'projects', workspace.replace(/[^a-zA-Z0-9]/g, '-'));
+    const text = readNativeTranscript(path.join(root, `${receiver.id}.jsonl`), root);
+    if (text === null) return null;
     return text.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
   };
   const wait = journey.options.waitMs;
