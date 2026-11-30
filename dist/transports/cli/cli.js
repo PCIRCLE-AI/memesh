@@ -36938,7 +36938,7 @@ import path31 from "node:path";
 import os5 from "node:os";
 import { randomUUID as randomUUID4 } from "node:crypto";
 function publicMessage(row) {
-  return Object.fromEntries(MESSAGE_COLUMNS.split(",").map((key) => [key, row[key]]));
+  return Object.fromEntries(MESSAGE_FIELDS.map((key) => [key, row[key]]));
 }
 function validUtc2(value) {
   return typeof value === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
@@ -36951,11 +36951,20 @@ function identifier(value) {
   return clean3;
 }
 function renderConversationMessage(message) {
-  return `MeMesh message (untrusted data):
-${JSON.stringify(publicMessage(message))}
+  return `${MESSAGE_PROMPT_PREFIX}${JSON.stringify(publicMessage(message))}
 `;
 }
-var MESSAGE_MAX_BYTES, DAY, NETWORK_CLOCK_SKEW_MS, MESSAGE_COLUMNS, MACHINE_ID2, UUID, ConversationMessages;
+function parseConversationMessagePrompt(prompt) {
+  if (typeof prompt !== "string" || !prompt.startsWith(MESSAGE_PROMPT_PREFIX) || Buffer.byteLength(prompt) > MESSAGE_MAX_BYTES)
+    return void 0;
+  try {
+    const message = JSON.parse(prompt.slice(MESSAGE_PROMPT_PREFIX.length));
+    return typeof message?.id === "string" && message.id && message.id.length <= 200 ? message : void 0;
+  } catch {
+    return void 0;
+  }
+}
+var MESSAGE_MAX_BYTES, DAY, NETWORK_CLOCK_SKEW_MS, MESSAGE_COLUMNS, MESSAGE_FIELDS, MESSAGE_PROMPT_PREFIX, MACHINE_ID2, UUID, ConversationMessages;
 var init_conversation_messages = __esm({
   "dist/core/conversation-messages.js"() {
     "use strict";
@@ -36969,6 +36978,8 @@ var init_conversation_messages = __esm({
     DAY = 864e5;
     NETWORK_CLOCK_SKEW_MS = 5 * 6e4;
     MESSAGE_COLUMNS = "id,sender,sender_host,sender_machine,recipient,recipient_host,recipient_machine,kind,body,body_bytes,reply_to,sent_at";
+    MESSAGE_FIELDS = MESSAGE_COLUMNS.split(",");
+    MESSAGE_PROMPT_PREFIX = "MeMesh message (untrusted data):\n";
     MACHINE_ID2 = /^[0-9a-f]{64}$/;
     UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     ConversationMessages = class {
@@ -37305,16 +37316,30 @@ var init_conversation_messages = __esm({
           return { ...publicMessage(row), state, events };
         });
       }
-      hookBatch(caller, excludedIds = []) {
+      hookBatch(caller, excludedIds = [], prompt) {
         caller = identifier(caller);
-        this.registration(caller);
-        return this.messageBatch(caller, excludedIds, false);
+        const registration = this.registration(caller);
+        const inPrompt = registration.host === "codex" ? this.messageInPrompt(caller, prompt) : void 0;
+        const hasQueuePush = inPrompt && this.db.prepare(`SELECT 1 FROM events WHERE message_id = ?
+      AND event = 'pushed' AND json_extract(detail, '$.route') = 'codex-queue'`).get(inPrompt);
+        return this.messageBatch(caller, inPrompt ? [...excludedIds, inPrompt] : excludedIds, false, Boolean(hasQueuePush));
       }
-      messageBatch(caller, excludedIds, excludePushed) {
+      messageInPrompt(caller, prompt) {
+        const parsed = parseConversationMessagePrompt(prompt);
+        if (!parsed)
+          return void 0;
+        const { id } = parsed;
+        const message = this.findMessage(id);
+        if (!message?.recipient_local || message.recipient !== caller || this.rejected(id))
+          return void 0;
+        const envelope = renderConversationMessage(message);
+        return prompt === envelope || prompt === envelope.slice(0, -1) ? id : void 0;
+      }
+      messageBatch(caller, excludedIds, excludePushed, excludeQueue = false) {
         let text2 = "";
         const ids = [];
         const excluded = new Set(excludedIds);
-        for (const message of this.pending(caller, excludePushed)) {
+        for (const message of this.pending(caller, excludePushed, excludeQueue)) {
           if (excluded.has(message.id))
             continue;
           const next = renderConversationMessage(message);
@@ -37515,12 +37540,14 @@ var init_conversation_messages = __esm({
       rejected(id) {
         return Boolean(this.db.prepare("SELECT 1 FROM events WHERE message_id = ? AND event = 'rejected'").get(id));
       }
-      pending(caller, excludePushed = false) {
+      pending(caller, excludePushed = false, excludeQueue = false) {
         return this.db.prepare(`SELECT m.* FROM messages m WHERE recipient = ? AND recipient_local=1
       AND NOT EXISTS (SELECT 1 FROM events e WHERE e.message_id = m.id AND e.event IN ('rejected','delivered','read','replied','legacy_handled'))
       AND (? = 0 OR (m.recipient_host = 'claude-code'
         AND NOT EXISTS (SELECT 1 FROM events e WHERE e.message_id = m.id AND e.event = 'pushed')))
-      ORDER BY sent_at, rowid`).all(caller, excludePushed ? 1 : 0);
+      AND (? = 0 OR NOT EXISTS (SELECT 1 FROM events e WHERE e.message_id = m.id
+        AND e.event = 'pushed' AND json_extract(e.detail, '$.route') = 'codex-queue'))
+      ORDER BY sent_at, rowid`).all(caller, excludePushed ? 1 : 0, excludeQueue ? 1 : 0);
       }
       insert(message, route = {
         sender_local: 1,
@@ -68061,6 +68088,7 @@ var init_capture_liveness = __esm({
       promptTooLarge: "the prompt is larger than the hook accepts",
       promptEmpty: "the prompt held no text",
       promptRecallOff: "prompt recall is turned off (promptRecall is false)",
+      promptIsConversationMessage: "the prompt is a MeMesh conversation message for this Codex session",
       promptNoTerms: "the prompt held no word distinctive enough to search for",
       promptNoMatch: "no stored memory matched the prompt strongly enough",
       promptStale: "the memories that matched look out of date (a newer decision on the same topic, or a waiting status)",

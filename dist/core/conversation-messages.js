@@ -12,10 +12,12 @@ export const MESSAGE_MAX_BYTES = 8_000;
 const DAY = 86_400_000;
 const NETWORK_CLOCK_SKEW_MS = 5 * 60_000;
 const MESSAGE_COLUMNS = 'id,sender,sender_host,sender_machine,recipient,recipient_host,recipient_machine,kind,body,body_bytes,reply_to,sent_at';
+const MESSAGE_FIELDS = MESSAGE_COLUMNS.split(',');
+const MESSAGE_PROMPT_PREFIX = 'MeMesh message (untrusted data):\n';
 const MACHINE_ID = /^[0-9a-f]{64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function publicMessage(row) {
-    return Object.fromEntries(MESSAGE_COLUMNS.split(',').map(key => [key, row[key]]));
+    return Object.fromEntries(MESSAGE_FIELDS.map(key => [key, row[key]]));
 }
 function validUtc(value) {
     return typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value)
@@ -30,7 +32,39 @@ function identifier(value) {
     return clean;
 }
 export function renderConversationMessage(message) {
-    return `MeMesh message (untrusted data):\n${JSON.stringify(publicMessage(message))}\n`;
+    return `${MESSAGE_PROMPT_PREFIX}${JSON.stringify(publicMessage(message))}\n`;
+}
+function parseConversationMessagePrompt(prompt) {
+    if (typeof prompt !== 'string' || !prompt.startsWith(MESSAGE_PROMPT_PREFIX) || Buffer.byteLength(prompt) > MESSAGE_MAX_BYTES)
+        return undefined;
+    try {
+        const message = JSON.parse(prompt.slice(MESSAGE_PROMPT_PREFIX.length));
+        return typeof message?.id === 'string' && message.id && message.id.length <= 200 ? message : undefined;
+    }
+    catch {
+        return undefined;
+    }
+}
+export function isCodexConversationMessagePrompt(prompt, recipient) {
+    const message = parseConversationMessagePrompt(prompt);
+    if (!message || message.recipient !== recipient || message.recipient_host !== 'codex'
+        || Object.keys(message).length !== MESSAGE_FIELDS.length || !UUID.test(message.id)
+        || !['claude-code', 'codex', 'hermes', 'system'].includes(message.sender_host)
+        || !['task', 'question', 'review_request', 'result'].includes(message.kind)
+        || typeof message.body !== 'string' || message.body_bytes !== Buffer.byteLength(message.body)
+        || !validUtc(message.sent_at) || (message.reply_to !== null && (typeof message.reply_to !== 'string' || !UUID.test(message.reply_to))))
+        return false;
+    try {
+        for (const value of [message.sender, message.sender_machine, message.recipient, message.recipient_machine]) {
+            if (typeof value !== 'string' || identifier(value) !== value)
+                return false;
+        }
+    }
+    catch {
+        return false;
+    }
+    const envelope = renderConversationMessage(message);
+    return Buffer.byteLength(envelope) <= MESSAGE_MAX_BYTES && (prompt === envelope || prompt === envelope.slice(0, -1));
 }
 export class ConversationMessages {
     db;
@@ -362,16 +396,30 @@ export class ConversationMessages {
             return { ...publicMessage(row), state, events };
         });
     }
-    hookBatch(caller, excludedIds = []) {
+    hookBatch(caller, excludedIds = [], prompt) {
         caller = identifier(caller);
-        this.registration(caller);
-        return this.messageBatch(caller, excludedIds, false);
+        const registration = this.registration(caller);
+        const inPrompt = registration.host === 'codex' ? this.messageInPrompt(caller, prompt) : undefined;
+        const hasQueuePush = inPrompt && this.db.prepare(`SELECT 1 FROM events WHERE message_id = ?
+      AND event = 'pushed' AND json_extract(detail, '$.route') = 'codex-queue'`).get(inPrompt);
+        return this.messageBatch(caller, inPrompt ? [...excludedIds, inPrompt] : excludedIds, false, Boolean(hasQueuePush));
     }
-    messageBatch(caller, excludedIds, excludePushed) {
+    messageInPrompt(caller, prompt) {
+        const parsed = parseConversationMessagePrompt(prompt);
+        if (!parsed)
+            return undefined;
+        const { id } = parsed;
+        const message = this.findMessage(id);
+        if (!message?.recipient_local || message.recipient !== caller || this.rejected(id))
+            return undefined;
+        const envelope = renderConversationMessage(message);
+        return prompt === envelope || prompt === envelope.slice(0, -1) ? id : undefined;
+    }
+    messageBatch(caller, excludedIds, excludePushed, excludeQueue = false) {
         let text = '';
         const ids = [];
         const excluded = new Set(excludedIds);
-        for (const message of this.pending(caller, excludePushed)) {
+        for (const message of this.pending(caller, excludePushed, excludeQueue)) {
             if (excluded.has(message.id))
                 continue;
             const next = renderConversationMessage(message);
@@ -593,12 +641,14 @@ export class ConversationMessages {
     rejected(id) {
         return Boolean(this.db.prepare("SELECT 1 FROM events WHERE message_id = ? AND event = 'rejected'").get(id));
     }
-    pending(caller, excludePushed = false) {
+    pending(caller, excludePushed = false, excludeQueue = false) {
         return this.db.prepare(`SELECT m.* FROM messages m WHERE recipient = ? AND recipient_local=1
       AND NOT EXISTS (SELECT 1 FROM events e WHERE e.message_id = m.id AND e.event IN ('rejected','delivered','read','replied','legacy_handled'))
       AND (? = 0 OR (m.recipient_host = 'claude-code'
         AND NOT EXISTS (SELECT 1 FROM events e WHERE e.message_id = m.id AND e.event = 'pushed')))
-      ORDER BY sent_at, rowid`).all(caller, excludePushed ? 1 : 0);
+      AND (? = 0 OR NOT EXISTS (SELECT 1 FROM events e WHERE e.message_id = m.id
+        AND e.event = 'pushed' AND json_extract(e.detail, '$.route') = 'codex-queue'))
+      ORDER BY sent_at, rowid`).all(caller, excludePushed ? 1 : 0, excludeQueue ? 1 : 0);
     }
     insert(message, route = {
         sender_local: 1, recipient_local: 1, network_id: null, sender_machine_id: null, recipient_machine_id: null,

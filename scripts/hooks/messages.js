@@ -30,7 +30,8 @@ export async function deliverConversationMessages(payload, options = {}) {
       if (store.networkIssue) record('error', `network: ${store.networkIssue}`);
       store.register({ id, host, machine: store.machine, pid, wake: host === 'codex'
         ? { thread: id } : { socket: process.env.CLAUDE_CODE_MESSAGING_SOCKET } });
-      const batch = store.hookBatch(id);
+      const prompt = payload.hook_event_name === 'UserPromptSubmit' ? payload.prompt ?? payload.user_prompt : undefined;
+      const batch = store.hookBatch(id, [], prompt);
       if (batch.ids.length === 0) {
         record('skipped', SKIP_REASONS.messageNoPending);
       } else {

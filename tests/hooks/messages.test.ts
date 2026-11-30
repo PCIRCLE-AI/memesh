@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ConversationMessages } from '../../src/core/conversation-messages.js';
+import { ConversationMessages, renderConversationMessage } from '../../src/core/conversation-messages.js';
 import { deliverConversationMessages } from '../../scripts/hooks/messages.js';
 import { hookSourceHost } from '../../scripts/hooks/_shared.js';
 
@@ -100,6 +100,48 @@ describe('whole-message hook output', () => {
     const outcomes = fs.readFileSync(path.join(root, 'hook-outcomes.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(outcomes.at(-1)).toMatchObject({ hook: 'messages', outcome: 'error' });
     expect(outcomes.at(-1).reason).toContain('EPIPE');
+  });
+
+  it.each(['UserPromptSubmit', 'SessionStart'])('defers accepted entries on an exact queue prompt and recovers them on %s', async hook => {
+    const current = send('already in the native user prompt');
+    const sibling = send('another native queue entry');
+    const fallback = send('not accepted by the native queue');
+    const store = new ConversationMessages();
+    try {
+      store.recordPush('A', current, 'codex-queue');
+      store.recordPush('A', sibling, 'codex-queue');
+    } finally { store.close(); }
+    const write = vi.fn().mockResolvedValue(undefined);
+    const prompt = renderConversationMessage(status()[0]).trimEnd();
+    await deliverConversationMessages({ ...payload, prompt }, { findHostPid: () => process.pid, write });
+    const context = JSON.parse(write.mock.calls[0][0]).hookSpecificOutput.additionalContext;
+    expect(JSON.parse(context.split('\n')[1]).id).toBe(fallback);
+    expect(context).not.toContain(current);
+    expect(context).not.toContain(sibling);
+    expect(status().map(row => row.state)).toEqual(['pushed', 'pushed', 'delivered']);
+
+    write.mockClear();
+    await deliverConversationMessages({ ...payload, hook_event_name: hook, prompt: 'Check pending messages.' }, { findHostPid: () => process.pid, write });
+    const recovered = JSON.parse(write.mock.calls[0][0]).hookSpecificOutput.additionalContext;
+    expect(recovered).toContain(current);
+    expect(recovered).toContain(sibling);
+    expect(status().map(row => row.state)).toEqual(['delivered', 'delivered', 'delivered']);
+  });
+
+  it.each(['exact', 'changed'])('matches the full envelope when native push is still unrecorded: %s', async variant => {
+    const current = send('pending original');
+    const sibling = send('already pushed sibling');
+    const store = new ConversationMessages();
+    try { store.recordPush('A', sibling, 'codex-queue'); } finally { store.close(); }
+    const original = status().find(row => row.id === current)!;
+    const prompt = renderConversationMessage(variant === 'exact' ? original : { ...original, body: 'changed' });
+    const write = vi.fn().mockResolvedValue(undefined);
+    await deliverConversationMessages({ ...payload, user_prompt: prompt }, { findHostPid: () => process.pid, write });
+    const context = JSON.parse(write.mock.calls[0][0]).hookSpecificOutput.additionalContext;
+    expect(context).toContain(sibling);
+    if (variant === 'exact') expect(context).not.toContain(current);
+    else expect(context).toContain(current);
+    expect(status()[0].state).toBe(variant === 'exact' ? 'queued' : 'delivered');
   });
 
   it('emits only complete messages within 8000 bytes and leaves overflow queued', async () => {

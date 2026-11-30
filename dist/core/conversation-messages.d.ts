@@ -65,6 +65,7 @@ export interface ConversationDeliveryReceipt {
     actor: string;
 }
 export declare function renderConversationMessage(message: ConversationMessage): string;
+export declare function isCodexConversationMessagePrompt(prompt: string, recipient: string): boolean;
 export declare class ConversationMessages {
     private readonly db;
     readonly machine: string;
@@ -112,10 +113,11 @@ export declare class ConversationMessages {
     };
     read(caller: string, id: string): ConversationMessage;
     status(caller?: string, id?: string): ConversationMessageStatus[];
-    hookBatch(caller: string, excludedIds?: readonly string[]): {
+    hookBatch(caller: string, excludedIds?: readonly string[], prompt?: unknown): {
         text: string;
         ids: string[];
     };
+    private messageInPrompt;
     private messageBatch;
     recordHookDelivery(caller: string, ids: string[], hook: string): void;
     exportRegistrations(): RemoteConversationRegistration[];
