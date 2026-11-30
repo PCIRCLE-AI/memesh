@@ -37,6 +37,7 @@ import {
   getProjectName,
   hookErrorReason,
   hookNodeProblem,
+  hookSourceHost,
   NODE_TOO_OLD_REASON,
   openMemeshDb,
   readHookConfig,
@@ -51,6 +52,7 @@ import {
 } from './_shared.js';
 import { SESSION_ID_RE, pruneSessionState, recallListName } from './_stop-notes.js';
 import { selectPromptRecall } from './_generated/prompt-recall.js';
+import { isCodexConversationMessagePrompt } from './_generated/conversation-messages.js';
 
 /** The hook's own wait for a database lock; the prompt must not stall behind a writer. */
 const LOCK_WAIT_MS = 1000;
@@ -166,6 +168,10 @@ export async function handlePrompt(data) {
     const sessionId = data.session_id;
     if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) {
       record('skipped', SKIP_REASONS.noSessionId);
+      return null;
+    }
+    if (isCodexConversationMessagePrompt(prompt, sessionId) && hookSourceHost(data) === 'codex') {
+      record('skipped', SKIP_REASONS.promptIsConversationMessage);
       return null;
     }
 

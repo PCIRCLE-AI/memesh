@@ -436,6 +436,7 @@ export const SKIP_REASONS = {
   // prompt-recall
   promptEmpty: 'the prompt held no text',
   promptRecallOff: 'prompt recall is turned off (promptRecall is false)',
+  promptIsConversationMessage: 'the prompt is a MeMesh conversation message for this Codex session',
   promptNoTerms: 'the prompt held no word distinctive enough to search for',
   promptNoMatch: 'no stored memory matched the prompt strongly enough',
   promptStale: 'the memories that matched look out of date (a newer decision on the same topic, or a waiting status)',

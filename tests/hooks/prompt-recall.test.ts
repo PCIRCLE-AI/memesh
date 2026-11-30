@@ -10,6 +10,7 @@ import { openDatabase, closeDatabase, getDatabase } from '../../src/db.js';
 import { KnowledgeGraph } from '../../src/knowledge-graph.js';
 import { MemeshDatabase } from '../../src/storage/sqlite.js';
 import { SKIP_REASONS } from '../../src/core/capture-liveness.js';
+import { renderConversationMessage } from '../../src/core/conversation-messages.js';
 import { makeWindowsPathsPrivate } from '../../src/core/windows-permissions.js';
 import { expectPrivateDir, expectPrivateFile } from '../helpers/permissions.js';
 
@@ -121,6 +122,40 @@ describe('Feature: prompt-time recall hook', () => {
     expect(lines[0]).toContain('Storage uses the built-in node:sqlite driver');
     expect(lines[0]).toContain('Why: the native build broke on three platforms');
     expect(lastOutcome()).toMatchObject({ outcome: 'notified', entity: 'injected:1' });
+  });
+
+  it('skips prompt recall for a Codex message but keeps it for ordinary questions', () => {
+    const { decisionId } = seed();
+    const session = 'sess-a';
+    const env = { MEMESH_HOOK_HOST: 'codex' };
+    const message = {
+      id: 'f7c1e785-be59-43a0-a1ec-583c122f6cb2', sender: 'peer', sender_host: 'claude-code', sender_machine: 'local',
+      recipient: session, recipient_host: 'codex', recipient_machine: 'local', kind: 'question',
+      body: MATCHING, body_bytes: Buffer.byteLength(MATCHING), reply_to: null, sent_at: '2026-11-29T13:00:00.000Z',
+    } as const;
+    const envelope = renderConversationMessage(message);
+
+    for (const prompt of [envelope, envelope.trimEnd()]) {
+      expect(runHook(prompt, {}, session, env).stdout).toBe('');
+      expect(lastOutcome()).toMatchObject({ outcome: 'skipped', reason: SKIP_REASONS.promptIsConversationMessage });
+    }
+    expect(runHook(envelope, {}, 'other-session', env).stdout).toContain(`[mem:${decisionId}]`);
+    const quoted = envelope.replace('"sess-a"', '"other-session-2"');
+    expect(runHook(`${quoted}What should I do?`, {}, 'other-session-2', env).stdout).toContain(`[mem:${decisionId}]`);
+    const wrongHost = 'other-host';
+    expect(runHook(renderConversationMessage({ ...message, recipient: wrongHost }), {}, wrongHost,
+      { MEMESH_HOOK_HOST: 'claude-code' }).stdout).toContain(`[mem:${decisionId}]`);
+    const malformed = 'malformed-frame';
+    expect(runHook(renderConversationMessage({ ...message, recipient: malformed, body_bytes: 0 }), {}, malformed, env)
+      .stdout).toContain(`[mem:${decisionId}]`);
+    const padded = { ...message, recipient: 'large-frame', body: MATCHING.padEnd(7500), body_bytes: 7500 };
+    const paddingBytes = 8001 - Buffer.byteLength(renderConversationMessage(padded));
+    padded.body += ' '.repeat(paddingBytes);
+    padded.body_bytes += paddingBytes;
+    const oversized = renderConversationMessage(padded);
+    expect(Buffer.byteLength(oversized)).toBe(8001);
+    expect(runHook(oversized.slice(0, -1), {}, padded.recipient, env).stdout).toContain(`[mem:${decisionId}]`);
+    expect(runHook(MATCHING, {}, session, env).stdout).toContain(`[mem:${decisionId}]`);
   });
 
   // The real process, as Claude Code runs it. (Every other test calls `handlePrompt`, which is how an

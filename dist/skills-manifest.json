@@ -78,8 +78,8 @@
     },
     {
       "path": "scripts/hooks/_generated/capture-liveness.js",
-      "sha256": "15c655888924a141931900e6f63a573ea4fc910eead36b7d406e4d72edc814c9",
-      "bytes": 26694
+      "sha256": "b43454c385efc37741dd970508631a70752ce7076f5f2c4a35dfaa9caad09329",
+      "bytes": 26797
     },
     {
       "path": "scripts/hooks/_generated/citation-rule.js",
@@ -103,8 +103,8 @@
     },
     {
       "path": "scripts/hooks/_generated/conversation-messages.js",
-      "sha256": "f92b752c29c7aeef1db4a4709538318e96de50b5909d425b14ceb593a1854d72",
-      "bytes": 38593
+      "sha256": "2b263bac85f76502748bb6df9e0cb137d22c63b9f2fe7ed76b687351a1df2dff",
+      "bytes": 41519
     },
     {
       "path": "scripts/hooks/_generated/core-paths.js",
@@ -283,8 +283,8 @@
     },
     {
       "path": "scripts/hooks/messages.js",
-      "sha256": "a0f0dd64091b903c66bec8d9a85d79c371831e36c45cc533ab9f8d20e90c8919",
-      "bytes": 3761
+      "sha256": "2543a450dc1079f0ab96049a794d2f7ab5dd479e03cd83da30196d3b7324c9e8",
+      "bytes": 3894
     },
     {
       "path": "scripts/hooks/post-commit.js",
@@ -298,8 +298,8 @@
     },
     {
       "path": "scripts/hooks/prompt-recall.js",
-      "sha256": "732ebc74d2fb7359b6dc13a4255c8aed95c75bb534d26e2999e3e6c2f6306808",
-      "bytes": 10396
+      "sha256": "37aa88cff3d74e34a16b3c5b0e7988efbd7969a2ab588c3ede26bd14ed7ffba2",
+      "bytes": 10695
     },
     {
       "path": "scripts/hooks/session-start.js",

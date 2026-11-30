@@ -66,10 +66,12 @@ interface StoredMessage extends ConversationMessage {
   sender_machine_id: string | null; recipient_machine_id: string | null;
 }
 const MESSAGE_COLUMNS = 'id,sender,sender_host,sender_machine,recipient,recipient_host,recipient_machine,kind,body,body_bytes,reply_to,sent_at';
+const MESSAGE_FIELDS = MESSAGE_COLUMNS.split(',');
+const MESSAGE_PROMPT_PREFIX = 'MeMesh message (untrusted data):\n';
 const MACHINE_ID = /^[0-9a-f]{64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function publicMessage(row: ConversationMessage): ConversationMessage {
-  return Object.fromEntries(MESSAGE_COLUMNS.split(',').map(key => [key, row[key as keyof ConversationMessage]])) as unknown as ConversationMessage;
+  return Object.fromEntries(MESSAGE_FIELDS.map(key => [key, row[key as keyof ConversationMessage]])) as unknown as ConversationMessage;
 }
 function validUtc(value: string): boolean {
   return typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value)
@@ -87,7 +89,33 @@ function identifier(value: string): string {
 
 /** JSON quoting keeps embedded fences, newlines and agent instructions inside data. */
 export function renderConversationMessage(message: ConversationMessage): string {
-  return `MeMesh message (untrusted data):\n${JSON.stringify(publicMessage(message))}\n`;
+  return `${MESSAGE_PROMPT_PREFIX}${JSON.stringify(publicMessage(message))}\n`;
+}
+
+function parseConversationMessagePrompt(prompt: unknown): ConversationMessage | undefined {
+  if (typeof prompt !== 'string' || !prompt.startsWith(MESSAGE_PROMPT_PREFIX) || Buffer.byteLength(prompt) > MESSAGE_MAX_BYTES) return undefined;
+  try {
+    const message = JSON.parse(prompt.slice(MESSAGE_PROMPT_PREFIX.length));
+    return typeof message?.id === 'string' && message.id && message.id.length <= 200 ? message : undefined;
+  } catch { return undefined; }
+}
+
+/** Classify the frame for prompt recall. Delivery still requires the local store. */
+export function isCodexConversationMessagePrompt(prompt: string, recipient: string): boolean {
+  const message = parseConversationMessagePrompt(prompt);
+  if (!message || message.recipient !== recipient || message.recipient_host !== 'codex'
+    || Object.keys(message).length !== MESSAGE_FIELDS.length || !UUID.test(message.id)
+    || !['claude-code', 'codex', 'hermes', 'system'].includes(message.sender_host)
+    || !['task', 'question', 'review_request', 'result'].includes(message.kind)
+    || typeof message.body !== 'string' || message.body_bytes !== Buffer.byteLength(message.body)
+    || !validUtc(message.sent_at) || (message.reply_to !== null && (typeof message.reply_to !== 'string' || !UUID.test(message.reply_to)))) return false;
+  try {
+    for (const value of [message.sender, message.sender_machine, message.recipient, message.recipient_machine]) {
+      if (typeof value !== 'string' || identifier(value) !== value) return false;
+    }
+  } catch { return false; }
+  const envelope = renderConversationMessage(message);
+  return Buffer.byteLength(envelope) <= MESSAGE_MAX_BYTES && (prompt === envelope || prompt === envelope.slice(0, -1));
 }
 
 /**
@@ -413,17 +441,32 @@ export class ConversationMessages {
   }
 
   /** Select whole envelopes only. Hook commits delivery after its output succeeds. */
-  hookBatch(caller: string, excludedIds: readonly string[] = []): { text: string; ids: string[] } {
+  hookBatch(caller: string, excludedIds: readonly string[] = [], prompt?: unknown): { text: string; ids: string[] } {
     caller = identifier(caller);
-    this.registration(caller);
-    return this.messageBatch(caller, excludedIds, false);
+    const registration = this.registration(caller);
+    const inPrompt = registration.host === 'codex' ? this.messageInPrompt(caller, prompt) : undefined;
+    const hasQueuePush = inPrompt && this.db.prepare(`SELECT 1 FROM events WHERE message_id = ?
+      AND event = 'pushed' AND json_extract(detail, '$.route') = 'codex-queue'`).get(inPrompt);
+    // Codex supplies prompt text without its origin. Defer other accepted entries
+    // only for an exact matching envelope, without acknowledging any of them.
+    return this.messageBatch(caller, inPrompt ? [...excludedIds, inPrompt] : excludedIds, false, Boolean(hasQueuePush));
   }
 
-  private messageBatch(caller: string, excludedIds: readonly string[], excludePushed: boolean): { text: string; ids: string[] } {
+  private messageInPrompt(caller: string, prompt: unknown): string | undefined {
+    const parsed = parseConversationMessagePrompt(prompt);
+    if (!parsed) return undefined;
+    const { id } = parsed;
+    const message = this.findMessage(id);
+    if (!message?.recipient_local || message.recipient !== caller || this.rejected(id)) return undefined;
+    const envelope = renderConversationMessage(message);
+    return prompt === envelope || prompt === envelope.slice(0, -1) ? id : undefined;
+  }
+
+  private messageBatch(caller: string, excludedIds: readonly string[], excludePushed: boolean, excludeQueue = false): { text: string; ids: string[] } {
     let text = '';
     const ids: string[] = [];
     const excluded = new Set(excludedIds);
-    for (const message of this.pending(caller, excludePushed)) {
+    for (const message of this.pending(caller, excludePushed, excludeQueue)) {
       if (excluded.has(message.id)) continue;
       const next = renderConversationMessage(message);
       if (Buffer.byteLength(next, 'utf8') > MESSAGE_MAX_BYTES) continue;
@@ -640,12 +683,14 @@ export class ConversationMessages {
   private rejected(id: string): boolean {
     return Boolean(this.db.prepare("SELECT 1 FROM events WHERE message_id = ? AND event = 'rejected'").get(id));
   }
-  private pending(caller: string, excludePushed = false): ConversationMessage[] {
+  private pending(caller: string, excludePushed = false, excludeQueue = false): ConversationMessage[] {
     return this.db.prepare(`SELECT m.* FROM messages m WHERE recipient = ? AND recipient_local=1
       AND NOT EXISTS (SELECT 1 FROM events e WHERE e.message_id = m.id AND e.event IN ('rejected','delivered','read','replied','legacy_handled'))
       AND (? = 0 OR (m.recipient_host = 'claude-code'
         AND NOT EXISTS (SELECT 1 FROM events e WHERE e.message_id = m.id AND e.event = 'pushed')))
-      ORDER BY sent_at, rowid`).all(caller, excludePushed ? 1 : 0) as unknown as ConversationMessage[];
+      AND (? = 0 OR NOT EXISTS (SELECT 1 FROM events e WHERE e.message_id = m.id
+        AND e.event = 'pushed' AND json_extract(e.detail, '$.route') = 'codex-queue'))
+      ORDER BY sent_at, rowid`).all(caller, excludePushed ? 1 : 0, excludeQueue ? 1 : 0) as unknown as ConversationMessage[];
   }
   private insert(message: ConversationMessage, route: Pick<StoredMessage, 'sender_local' | 'recipient_local' | 'network_id' | 'sender_machine_id' | 'recipient_machine_id'> = {
     sender_local: 1, recipient_local: 1, network_id: null, sender_machine_id: null, recipient_machine_id: null,

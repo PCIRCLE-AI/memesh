@@ -90,6 +90,7 @@ export declare const SKIP_REASONS: {
     readonly promptTooLarge: "the prompt is larger than the hook accepts";
     readonly promptEmpty: "the prompt held no text";
     readonly promptRecallOff: "prompt recall is turned off (promptRecall is false)";
+    readonly promptIsConversationMessage: "the prompt is a MeMesh conversation message for this Codex session";
     readonly promptNoTerms: "the prompt held no word distinctive enough to search for";
     readonly promptNoMatch: "no stored memory matched the prompt strongly enough";
     readonly promptStale: "the memories that matched look out of date (a newer decision on the same topic, or a waiting status)";
