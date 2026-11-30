@@ -69,6 +69,7 @@ import {
   judgeCodexProofTurn,
   checkRequiredJourneySteps,
   summarizeNativeJourney,
+  nativeConversationMcpConfig,
   runCodexProofTurn,
   installCodexMessageToolApproval,
   CODEX_PLUGIN_CANDIDATE_FILES,
@@ -719,6 +720,15 @@ describe('four-action native conversation evidence (synthetic format fixtures)',
 });
 
 describe('live-journey report contract', () => {
+  it('routes the Claude message server to the isolated Codex queue only', () => {
+    const paths = { memeshDir: '/qa/memesh', dbPath: '/qa/memesh/knowledge-graph.db', codexHome: '/qa/codex-home' };
+    const ordinary = nativeConversationMcpConfig({ ...paths, channel: false }).mcpServers;
+    const withChannel = nativeConversationMcpConfig({ ...paths, channel: true }).mcpServers;
+    expect(Object.keys(ordinary)).toEqual(['memesh']);
+    expect(ordinary.memesh.env).toEqual({ MEMESH_DIR: paths.memeshDir, MEMESH_DB_PATH: paths.dbPath, CODEX_HOME: paths.codexHome });
+    expect(withChannel.memesh).toEqual(ordinary.memesh);
+    expect(withChannel['memesh-channel']?.env).toEqual({ MEMESH_DIR: paths.memeshDir, MEMESH_DB_PATH: paths.dbPath });
+  });
   it('uses v5, requires the core product journeys, and keeps distinct real-host delivery steps', () => {
     expect(LIVE_JOURNEY_SCHEMA_VERSION).toBe('memesh-live-journey/v5');
     expect(CORE_JOURNEY_IDS).toEqual([

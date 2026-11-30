@@ -2517,14 +2517,20 @@ function claudeChannelArming(sender, ready) {
 
 const CLAUDE_CHANNEL_ARMING_TEMPLATE = claudeChannelArming('<registered Codex SID>', '<generated READY marker>').arming;
 
+export function nativeConversationMcpConfig({ memeshDir, dbPath, codexHome, channel }) {
+  const env = { MEMESH_DIR: memeshDir, MEMESH_DB_PATH: dbPath };
+  // Only the message server invokes `codex queue`; Claude's hooks keep their own host environment.
+  return { mcpServers: {
+    memesh: { command: process.execPath, args: [dist('dist/mcp/server.js')], env: { ...env, CODEX_HOME: codexHome } },
+    ...(channel ? { 'memesh-channel': { command: process.execPath, args: [dist('dist/host-runtime/claude.js')], env } } : {}),
+  } };
+}
+
 async function prepareNativeConversations(journey, { codexHome, claudeHome, cache }, { channel = false } = {}) {
   const workspace = journey.createCodexWorkspace();
   const mcpConfig = path.join(journey.dir, 'pair-mcp.json');
-  const server = entry => ({ command: process.execPath, args: [dist(entry)],
-    env: { MEMESH_DIR: journey.memeshDir, MEMESH_DB_PATH: journey.dbPath } });
-  const mcpServers = { memesh: server('dist/mcp/server.js') };
-  if (channel) mcpServers['memesh-channel'] = server('dist/host-runtime/claude.js');
-  fs.writeFileSync(mcpConfig, JSON.stringify({ mcpServers }), { mode: 0o600, flag: 'wx' });
+  const config = nativeConversationMcpConfig({ memeshDir: journey.memeshDir, dbPath: journey.dbPath, codexHome, channel });
+  fs.writeFileSync(mcpConfig, JSON.stringify(config), { mode: 0o600, flag: 'wx' });
   journey.say(`Candidate Codex cache: ${cache.cache_path}\nWorkspace: ${workspace}\nPrivate data: ${journey.memeshDir}\n`
     + 'Before any model turn, use the normal host UI to confirm only this candidate supplies MeMesh hooks/MCP, '
     + 'all hook commands retain the private data settings, only message is approved, and other owner/global guards remain active. '
