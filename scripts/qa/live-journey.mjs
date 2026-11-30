@@ -1544,14 +1544,12 @@ export function readNativeTranscript(file, root) {
   }
   let fd;
   try {
-    const listed = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
-    if (!listed) return null;
-    if (!listed.isFile() || fs.realpathSync(file) !== file) throw new Error('Unsafe native transcript path');
-
     fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
     const opened = fs.fstatSync(fd, { bigint: true });
-    if (!opened.isFile() || opened.dev !== listed.dev || opened.ino !== listed.ino
-      || opened.uid !== BigInt(process.getuid()) || opened.nlink !== 1n || opened.size > 8n * 1024n * 1024n) {
+    const listed = fs.lstatSync(file, { bigint: true });
+    if (!opened.isFile() || !listed.isFile() || opened.dev !== listed.dev || opened.ino !== listed.ino
+      || opened.uid !== BigInt(process.getuid()) || opened.nlink !== 1n || opened.size > 8n * 1024n * 1024n
+      || fs.realpathSync(file) !== file) {
       throw new Error('Unsafe or oversized native transcript');
     }
     const bytes = Buffer.alloc(Number(opened.size));
@@ -1565,6 +1563,7 @@ export function readNativeTranscript(file, root) {
     return text.endsWith('\n') ? text : null;
   } catch (error) {
     if (error?.code === 'ENOENT') return null;
+    if (error?.code === 'ELOOP') throw new Error('Unsafe native transcript path', { cause: error });
     throw error;
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
