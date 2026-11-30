@@ -181,7 +181,7 @@ export function conversationNativeTurn(host, stdout, expectedSession, { unknownR
         session = event.session_id;
       }
       // Official SDK metadata only, not a tool/result or delivery event.
-      if ((event.type === 'system' && ['hook_started', 'hook_response'].includes(event.subtype))
+      if ((event.type === 'system' && ['hook_started', 'hook_progress', 'hook_response'].includes(event.subtype))
         || event.type === 'rate_limit_event') {
         const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
         if (!uuid.test(event.session_id ?? '') || !uuid.test(event.uuid ?? '')) throw new Error('Invalid native metadata identity');
@@ -190,6 +190,9 @@ export function conversationNativeTurn(host, stdout, expectedSession, { unknownR
         } else {
           for (const key of ['hook_id', 'hook_name', 'hook_event']) {
             if (typeof event[key] !== 'string' || !event[key] || event[key].length > 4096) throw new Error('Invalid native hook metadata');
+          }
+          if (event.subtype === 'hook_progress' && ['stdout', 'stderr', 'output'].some(key => typeof event[key] !== 'string')) {
+            throw new Error('Invalid Claude hook progress metadata');
           }
           if (event.subtype === 'hook_response' && (event.outcome !== 'success'
             || (event.exit_code !== undefined && event.exit_code !== 0))) throw new Error('Native hook failed');

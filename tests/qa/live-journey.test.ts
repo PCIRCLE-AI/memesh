@@ -635,12 +635,15 @@ describe('four-action native conversation evidence (synthetic format fixtures)',
     const meta = { type: 'system', subtype: 'hook_started', session_id: sid, uuid: sid,
       hook_id: 'hook-1', hook_name: 'SessionStart:fixture', hook_event: 'SessionStart' };
     const terminal = { type: 'result', subtype: 'success', is_error: false, session_id: sid };
-    const claude = conversationNativeTurn('claude', encode([meta,
+    const progress = { ...meta, subtype: 'hook_progress', stdout: 'private-canary', stderr: '', output: 'private-canary' };
+    const claude = conversationNativeTurn('claude', encode([meta, progress,
       { ...meta, subtype: 'hook_response', outcome: 'success', exit_code: 0 },
       { type: 'rate_limit_event', session_id: sid, uuid: sid, rate_limit_info: { status: 'allowed' } }, terminal]), sid);
     expect(claude.calls).toHaveLength(0);
     expect(claude.results.size).toBe(0);
     expect(claude.text).toBe('');
+    expect(() => conversationNativeTurn('claude', encode([meta, { ...progress, stdout: [] }, terminal]), sid)).toThrow(/progress metadata/);
+    expect(() => conversationNativeTurn('claude', encode([meta, { ...progress, session_id: 'foreign' }, terminal]), sid)).toThrow(/foreign native session/i);
   });
   it('keeps native metadata errors fatal', () => {
     for (const event of [
