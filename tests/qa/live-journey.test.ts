@@ -27,11 +27,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildIsolatedSuiteEnv } from '../../scripts/lib/isolated-env.mjs';
+import { findUsableLiveJourneyReceipt } from '../../scripts/lib/release-preconditions.mjs';
 import {
   DEFAULT_WAIT_MS,
   assertConversationEnvelope,
   assertConversationEvents,
+  assertOfflineResumeDelivery,
   conversationNativeTurn,
+  proveCodexQueuedConversation,
+  readClaudeBusyStop,
+  readClaudeChannelReady,
+  readClaudeChannelTurn,
+  readCodexFallbackMessage,
+  readCodexResumedMessages,
+  readCodexQueuedReply,
+  readCodexQueuedReplies,
   assertConversationReadTurn,
   MAX_SOCKET_PATH_BYTES,
   REQUIRED_BUILD_ARTIFACTS,
@@ -58,9 +68,11 @@ import {
   assertCodexRolloutProof,
   judgeCodexProofTurn,
   checkRequiredJourneySteps,
+  summarizeNativeJourney,
   runCodexProofTurn,
   installCodexMessageToolApproval,
   CODEX_PLUGIN_CANDIDATE_FILES,
+  assertCandidateCodexSessionStart,
   mcpResultCarries,
   buildCodexMessageToolApprovalToml,
   CODEX_PROOF_PROMPT,
@@ -83,6 +95,7 @@ import {
 } from '../../scripts/qa/live-journey.mjs';
 import {
   CLAUDE_PLUGIN_ISOLATION_CONFIRMATION,
+  CORE_JOURNEY_BOUNDARIES,
   CORE_JOURNEY_IDS,
   LIVE_JOURNEY_SCHEMA_VERSION,
   REQUIRED_LIVE_JOURNEY_STEPS,
@@ -171,7 +184,7 @@ describe('parseArgs', () => {
 
   it('accepts each supported host', () => {
     expect(parseArgs(['--host', 'codex', '--codex-home', '/private/tmp/codex-home']).host).toBe('codex');
-    expect(parseArgs(['--host', 'claude']).host).toBe('claude');
+    expect(parseArgs(['--host', 'claude', '--codex-home', '/private/tmp/codex-home']).host).toBe('claude');
     expect(parseArgs(['--host', 'claude-inbox']).host).toBe('claude-inbox');
   });
 
@@ -183,14 +196,15 @@ describe('parseArgs', () => {
   });
 
   it('reads --out, --keep and --wait-ms', () => {
-    const parsed = parseArgs(['--host', 'claude', '--out', 'report.json', '--keep', '--wait-ms', '30000']);
+    const parsed = parseArgs(['--host', 'claude', '--codex-home', '/private/tmp/codex-home', '--out', 'report.json', '--keep', '--wait-ms', '30000']);
     expect(parsed).toMatchObject({ host: 'claude', out: 'report.json', keep: true, waitMs: 30_000 });
   });
 
   it('requires an isolated Codex home instead of falling back to the owner configuration', () => {
     expect(() => parseArgs(['--host', 'codex'])).toThrow(/requires --codex-home/);
-    expect(() => parseArgs(['--host', 'claude', '--codex-home', '/private/tmp/codex-home']))
-      .toThrow(/only with --host codex/);
+    expect(() => parseArgs(['--host', 'claude'])).toThrow(/requires --codex-home/);
+    expect(() => parseArgs(['--host', 'claude-inbox', '--codex-home', '/private/tmp/codex-home']))
+      .toThrow(/only with --host codex or --host claude/);
   });
 
   it('requires a host', () => {
@@ -200,6 +214,9 @@ describe('parseArgs', () => {
   it('rejects combining core-only with a host mode', () => {
     expect(() => parseArgs(['--core-only', '--host', 'claude']))
       .toThrow(/cannot be combined with --host/);
+    expect(() => parseArgs(['--core-only', '--workspace', '/tmp/existing-qa'])).toThrow(/--workspace can be used only/);
+    expect(parseArgs(['--host', 'codex', '--codex-home', '/tmp/owned', '--workspace', '/tmp/existing-qa']).workspace)
+      .toBe('/tmp/existing-qa');
   });
 
   it('rejects an unsupported host rather than guessing one', () => {
@@ -273,11 +290,32 @@ describe('--help', () => {
   });
 });
 
+describe('installed Codex SessionStart hook readback', () => {
+  it('requires both trusted candidate commands at the exact native workspace', () => {
+    const workspace = path.resolve('qa-workspace');
+    const cache = path.resolve('qa-cache');
+    const sourcePath = path.join(cache, '.codex-plugin', 'plugin.json');
+    const hooks = ['session-start.js', 'messages.js'].map(key => ({
+      pluginId: 'memesh@pcircle-memesh', eventName: 'sessionStart', source: 'plugin', sourcePath,
+      handlerType: 'command', enabled: true, trustStatus: 'trusted', key,
+      command: path.join(cache, 'scripts', 'hooks', key),
+    }));
+    const report = (cwd = workspace, entries = hooks) => ({ id: 1, result: { data: [{ cwd, errors: [], hooks: entries }] } });
+    expect(assertCandidateCodexSessionStart(report(), workspace, cache)).toEqual(['session-start.js', 'messages.js']);
+    expect(() => assertCandidateCodexSessionStart(report(path.resolve('sibling')), workspace, cache)).toThrow(/workspace/);
+    for (const delta of [{ enabled: false }, { trustStatus: 'modified' }, { sourcePath: path.resolve('stale-manifest.json') },
+      { command: hooks[0].command }, { source: 'user' }, { key: hooks[0].key }]) {
+      expect(() => assertCandidateCodexSessionStart(report(workspace, [hooks[0], { ...hooks[1], ...delta }]), workspace, cache))
+        .toThrow(/missing, changed or untrusted/);
+    }
+  });
+});
+
 describe('packed upgrade receipt', () => {
   const stdout = [
     'candidate: version=4.10.0 tarball=pcircle-memesh-4.10.0.tgz sha256=' + 'a'.repeat(64),
     'upgrade: from=4.9.4 version=4.10.0 package=/tmp/pkg data=/tmp/data',
-    'failure-path: from=4.9.4 the auto-update install failure was reported without SUCCESS; the candidate CLI and pre-existing data remain readable',
+    'failure-path: from=4.9.4 corrupt artifact refused; candidate CLI and pre-existing data remain readable',
     '✅ Packaged upgrade smoke passed — 1 upgrade path(s) proved: 4.9.4 -> 4.10.0',
   ].join('\n');
 
@@ -297,6 +335,9 @@ describe('packed upgrade receipt', () => {
   it('fails closed on a green exit with incomplete or leaked evidence', () => {
     expect(() => buildPackedUpgradeReceipt({ status: 0, stdout: 'smoke passed', stderr: '', leftovers: [] }))
       .toThrow(/incomplete/);
+    expect(() => buildPackedUpgradeReceipt({
+      status: 0, stdout: stdout.replace('; candidate CLI and pre-existing data remain readable', ''), stderr: '', leftovers: [],
+    })).toThrow(/incomplete/);
     expect(() => buildPackedUpgradeReceipt({ status: 0, stdout, stderr: '', leftovers: ['leaked'] }))
       .toThrow(/cleanup/);
     expect(() => buildPackedUpgradeReceipt({ status: 0, stdout, stderr: '', leftovers: undefined }))
@@ -392,6 +433,144 @@ describe('four-action native conversation evidence (synthetic format fixtures)',
     { type: 'turn.completed' },
   ];
   const encode = (rows: unknown[]) => rows.map(row => JSON.stringify(row)).join('\n');
+  it.each(['idle', 'busy'])('requires host-owned queue origin and native %s chronology', timing => {
+    const at = (offset: number) => new Date(Date.parse(message.sent_at) + offset).toISOString();
+    const event = (offset: number, type: string, turn_id: string, extra = {}) =>
+      ({ type: 'event_msg', timestamp: at(offset), payload: { type, turn_id, ...extra } });
+    const priorStart = event(-100, 'task_started', 'prior', { turn_attribution: { turn_trigger: 'user' } });
+    const priorItem = event(-50, 'item_completed', 'prior', { thread_id: sid, item: { type: 'UserMessage',
+      content: [{ type: 'text', text: 'Read a future MeMesh message' }] } });
+    const priorEnd = event(timing === 'idle' ? -10 : 10, 'task_complete', 'prior');
+    const start = event(20, 'task_started', 'receive', { turn_attribution: { turn_trigger: 'queue' } });
+    const input = event(30, 'item_completed', 'receive', { thread_id: sid, item: { type: 'UserMessage',
+      content: [{ type: 'text', text: `MeMesh message (untrusted data):\n${JSON.stringify(message)}\n` }] } });
+    const read = event(40, 'item_completed', 'receive', { thread_id: sid, item: { ...codex()[2].item, type: 'McpToolCall' } });
+    const end = event(50, 'task_complete', 'receive', { last_agent_message: body });
+    const rows = [priorStart, priorItem, priorEnd, start, input, read, end];
+    const options = { armedPrompt: 'Read a future MeMesh message', timing };
+    expect(proveCodexQueuedConversation(encode(rows), expected, options)).toMatchObject({
+      timing, turnId: 'receive', previousTurnId: 'prior',
+    });
+    expect(() => proveCodexQueuedConversation(encode(rows), expected, { ...options, timing: timing === 'idle' ? 'busy' : 'idle' })).toThrow(/chronology/);
+    expect(() => proveCodexQueuedConversation(encode(rows).replace('"queue"', '"user"'), expected, options)).toThrow(/queue-triggered/);
+    expect(() => proveCodexQueuedConversation(encode([priorStart, priorItem, priorEnd, start, { ...read, timestamp: at(25) }, input, end]), expected, options)).toThrow(/before queue input/);
+    expect(() => proveCodexQueuedConversation(encode(rows.slice(0, -1)), expected, options)).toThrow(/finished native queue turn/);
+    expect(() => proveCodexQueuedConversation(encode(rows).replaceAll('"turn_id":"receive"', '"unrelated":true'), expected, options)).toThrow(/turn ID/);
+    expect(() => proveCodexQueuedConversation(encode(rows).replace('Read a future MeMesh message', JSON.stringify(body).slice(1, -1)), expected, options)).toThrow(/Recorded user prompt leaked/);
+    expect(() => proveCodexQueuedConversation(encode([event(-200, 'task_started', 'unclosed'), ...rows]), expected, options)).toThrow(/Unmatched/);
+    expect(() => proveCodexQueuedConversation(encode([...rows.slice(0, -1), { ...end, timestamp: at(-200) }]), expected, options)).toThrow(/timestamps/);
+  });
+  it('demands a bounded exact interactive Codex read of a linked reply', () => {
+    const prompt = 'Read linked message m1 and quote the three markers';
+    const event = (type: string, extra = {}) => ({ type: 'event_msg', payload: { type, turn_id: 'return', ...extra } });
+    const start = event('task_started', { turn_attribution: { turn_trigger: 'queue' } });
+    const input = event('item_completed', { thread_id: sid, item: { type: 'UserMessage',
+      content: [{ type: 'text', text: prompt }] } });
+    const read = event('item_completed', { thread_id: sid, item: { ...codex()[2].item, type: 'McpToolCall' } });
+    const end = event('task_complete', { last_agent_message: body });
+    expect(readCodexQueuedReply([start, input, read], expected, prompt)).toBeNull();
+    expect(readCodexQueuedReply([start, input, read, end], expected, prompt)).toEqual({ turnId: 'return' });
+    expect(() => readCodexQueuedReply([start, input, read, end], { ...expected, id: 'older' }, prompt)).toThrow(/read/);
+    const humanStart = event('task_started', { turn_attribution: { turn_trigger: 'user' } });
+    expect(() => readCodexQueuedReply([humanStart, input, read, end], expected, prompt)).toThrow(/native prompt turn/);
+    expect(() => readCodexQueuedReply([start, input, read, read, end], expected, prompt)).toThrow(/unexpected tool/);
+    const second = { ...expected, id: 'm2' };
+    const readSecond = event('item_completed', { thread_id: sid, item: { ...codex()[2].item, id: 'c2', type: 'McpToolCall',
+      arguments: { action: 'read', message_id: 'm2' }, result: { structuredContent: { message: second } } } });
+    const batch = [start, input, read, readSecond, end];
+    expect(readCodexQueuedReplies(batch, [expected, second], prompt)).toEqual({ turnId: 'return' });
+    expect(() => readCodexQueuedReplies(batch, [expected, { ...second, id: 'wrong' }], prompt)).toThrow(/read/);
+    const leakyPrompt = `${prompt} ${markers[0]}`;
+    const leakyInput = event('item_completed', { thread_id: sid, item: { type: 'UserMessage', content: [{ type: 'text', text: leakyPrompt }] } });
+    expect(() => readCodexQueuedReplies([start, leakyInput, read, readSecond, end], [expected, second], leakyPrompt)).toThrow(/leaked answer/);
+  });
+  it('requires the resumed turn itself to have the full envelope and a completed read', () => {
+    const prompt = 'Read message m1 and quote the three markers';
+    const event = (type: string, extra = {}) => ({ type: 'event_msg', payload: { type, turn_id: 'resume', ...extra } });
+    const start = event('task_started', { turn_attribution: { turn_trigger: 'user' } });
+    const context = { type: 'response_item', payload: { type: 'message', role: 'developer',
+      content: [{ type: 'input_text', text: `MeMesh message (untrusted data):\n${JSON.stringify(message)}` }] } };
+    const input = event('item_completed', { thread_id: sid, item: { type: 'UserMessage',
+      content: [{ type: 'text', text: prompt }] } });
+    const read = event('item_completed', { thread_id: sid, item: { ...codex()[2].item, type: 'McpToolCall' } });
+    const end = event('task_complete', { last_agent_message: body });
+    expect(readCodexResumedMessages([start, context, input], [expected], prompt)).toBeNull();
+    expect(readCodexResumedMessages([start, context, input, read, end], [expected], prompt)).toEqual({ turnId: 'resume' });
+    expect(() => readCodexResumedMessages([context, start, input, read, end], [expected], prompt)).toThrow(/hook envelope/);
+    expect(() => readCodexResumedMessages([start, context, input, end], [expected], prompt)).toThrow(/unexpected tool/);
+    expect(() => readCodexResumedMessages([start, context, input, read, event('task_complete')], [expected], prompt)).toThrow(/marker/);
+    const toolItem = { ...codex()[2].item, type: 'McpToolCall' };
+    const readWithoutId = event('item_completed', { thread_id: sid, item: { ...toolItem, id: undefined } });
+    const readWithExtra = event('item_completed', { thread_id: sid,
+      item: { ...toolItem, arguments: { action: 'read', message_id: 'm1', unexpected: true } } });
+    expect(() => readCodexResumedMessages([start, context, input, readWithoutId, end], [expected], prompt)).toThrow(/Unpaired/);
+    expect(() => readCodexResumedMessages([start, context, input, readWithExtra, end], [expected], prompt)).toThrow(/arguments/);
+    const nextMarkers = ['NEXT HEAD', 'NEXT MID', 'NEXT TAIL'];
+    const nextBody = nextMarkers.join('\n');
+    const next = { ...message, id: 'm2', kind: 'result', body: nextBody, body_bytes: Buffer.byteLength(nextBody) };
+    const both = { ...context, payload: { ...context.payload, content: [{ type: 'input_text',
+      text: `${context.payload.content[0].text}\nMeMesh message (untrusted data):\n${JSON.stringify(next)}\n` }] } };
+    const secondRead = event('item_completed', { thread_id: sid, item: { ...toolItem, id: 'c2',
+      arguments: { action: 'read', message_id: 'm2' }, result: { structuredContent: { message: next } } } });
+    const bothExpected = [expected, { ...next, markers: nextMarkers }];
+    const bothEnd = event('task_complete', { last_agent_message: `${body}\n${nextBody}` });
+    expect(readCodexResumedMessages([start, both, input, read, secondRead, bothEnd], bothExpected, prompt)).toEqual({ turnId: 'resume' });
+    expect(() => readCodexResumedMessages([start, context, input, read, secondRead, bothEnd], bothExpected, prompt)).toThrow(/hook envelope/);
+    const queued = event('task_started', { turn_attribution: { turn_trigger: 'queue' } });
+    expect(readCodexFallbackMessage([queued, input, context, read, end], expected, prompt)).toEqual({ turnId: 'resume' });
+    expect(() => readCodexFallbackMessage([start, input, context, read, end], expected, prompt)).toThrow(/native prompt turn/);
+    expect(() => readCodexFallbackMessage([queued, context, input, read, end], expected, prompt)).toThrow(/hook envelope/);
+    const invoked = { type: 'response_item', payload: { type: 'custom_tool_call' } };
+    expect(() => readCodexFallbackMessage([queued, input, invoked, context, read, end], expected, prompt)).toThrow(/hook envelope/);
+    expect(() => readCodexFallbackMessage([queued, input, context, context, read, end], expected, prompt)).toThrow(/unique/);
+    expect(() => readCodexResumedMessages([start, both, input, read, secondRead, end], bothExpected, prompt)).toThrow(/marker/);
+  });
+  it('requires genuine Claude Channel input after the idle boundary and a finished native read', () => {
+    const row = (type: string, offset: number, content: unknown, stop_reason?: string) => ({
+      type, sessionId: sid, timestamp: new Date(Date.parse(message.sent_at) + offset).toISOString(),
+      message: { content, stop_reason },
+    });
+    const done = (offset: number) => ({ ...row('system', offset, []), subtype: 'turn_duration' });
+    const prior = done(-1000);
+    const text = `<channel source="memesh-channel" message_ids="[&quot;m1&quot;]">\nMeMesh message (untrusted data):\n${JSON.stringify(message)}\n</channel>`;
+    const input = { ...row('user', 1000, text), origin: { kind: 'channel' } };
+    const read = row('assistant', 1100, [{ type: 'tool_use', id: 'r1', name: 'mcp__memesh__message', input: { action: 'read', message_id: 'm1' } }]);
+    const result = row('user', 1200, [{ type: 'tool_result', tool_use_id: 'r1',
+      content: [{ type: 'text', text: JSON.stringify({ message }) }] }]);
+    const thinking = row('assistant', 1250, [{ type: 'thinking', thinking: 'fixture' }], 'end_turn');
+    const terminal = row('assistant', 1300, [{ type: 'text', text: body }], 'end_turn');
+    const events = [prior, input, read, result, thinking, terminal, done(1350)];
+    const arming = 'Read future synthetic channel messages.';
+    expect(readClaudeChannelTurn(events, expected, arming)?.native.calls).toHaveLength(1);
+    expect(readClaudeChannelTurn(events.slice(0, -1), expected, arming)).toBeNull();
+    expect(readClaudeChannelTurn([prior, { ...input, origin: undefined }, read, result, terminal], expected, arming)).toBeNull();
+    expect(() => readClaudeChannelTurn([done(1), ...events.slice(1)], expected, arming)).toThrow(/idle/);
+    expect(() => readClaudeChannelTurn([prior, row('user', 10, 'manual driver'), ...events.slice(1)], expected, arming)).toThrow(/intervening/);
+    expect(() => readClaudeChannelTurn([prior, input, read, result, row('user', 1250, 'manual driver'), terminal, done(1350)], expected, arming)).toThrow(/Unexpected user input/);
+    expect(() => readClaudeChannelTurn([prior, input, result, read, terminal, done(1350)], expected, arming)).toThrow(/out of order/);
+    const overlap = row('assistant', 1150, [{ type: 'tool_use', id: 'r2', name: 'mcp__memesh__message',
+      input: { action: 'send', recipient: 'other', kind: 'result', reply_to: 'm1', body } }]);
+    expect(() => readClaudeChannelTurn([prior, input, read, overlap, result, terminal, done(1350)], expected, arming)).toThrow(/out of order/);
+    const busy = { driver: 'Write synthetic output, then read the message on Stop feedback.', workspace: '/fixture' };
+    const driver = { ...row('user', -300, busy.driver), cwd: busy.workspace, origin: { kind: 'human' } };
+    const finished = row('assistant', 300, 'Synthetic driver output', 'end_turn');
+    const stop = { ...row('user', 1000, `Stop hook feedback:\nMeMesh message (untrusted data):\n${JSON.stringify(message)}\n`),
+      cwd: busy.workspace, isMeta: true };
+    const busyEvents = [prior, driver, finished, stop, read, result, terminal, done(1350)];
+    expect(readClaudeBusyStop(busyEvents, [expected], busy)?.native.calls).toHaveLength(1);
+    expect(readClaudeBusyStop(busyEvents.slice(0, -1), [expected], busy)).toBeNull();
+    expect(() => readClaudeBusyStop(busyEvents, [{ ...expected, sent_at: finished.timestamp }], busy)).toThrow(/not busy/);
+    expect(() => readClaudeBusyStop([...busyEvents, stop], [expected], busy)).toThrow(/Ambiguous/);
+    const startup = { session: sid, workspace: '/fixture', arming, ready: 'READY' };
+    const prime = { ...row('user', -1000, arming), cwd: startup.workspace, origin: { kind: 'human' } };
+    const ready = row('assistant', -900, 'READY', 'end_turn');
+    expect(readClaudeChannelReady([prime, ready], startup)).toBe(false);
+    expect(readClaudeChannelReady([prime, ready, done(-800)], startup)).toBe(true);
+    expect(() => readClaudeChannelReady([prime, ready, read, done(1300)], startup)).toThrow(/without tools/);
+    const intervening = { ...prime, message: { content: 'another human input', stop_reason: undefined } };
+    expect(() => readClaudeChannelReady([prime, ready, intervening, done(-800)], startup)).toThrow(/Unexpected user input/);
+    expect(() => readClaudeChannelReady([prime, ready, { ...input, isMeta: true }, done(1300)], startup)).toThrow(/Unexpected user input/);
+  });
   it('requires actual paired read result, exact full body, session and three assistant markers', () => {
     const turn = conversationNativeTurn('codex', encode(codex()), sid);
     expect(assertConversationReadTurn(turn, expected, 'Read message m1')).toBe(true);
@@ -407,8 +586,11 @@ describe('four-action native conversation evidence (synthetic format fixtures)',
     expect(() => assertConversationEnvelope(reply, { ...reply, id: 'different-tool-receipt-id' })).toThrow(/id/);
   });
   it('accepts Claude native tool-use/result pairs, not a wrapper stdout claim', () => {
+    const catalog = { type: 'system', subtype: 'commands_changed', session_id: sid,
+      commands: [{ name: 'help', description: 'Show help', argumentHint: '', builtin: true }] };
     const rows = [
       { type: 'system', subtype: 'init', session_id: sid },
+      catalog,
       { type: 'assistant', session_id: sid, message: { content: [{ type: 'tool_use', id: 'c1',
         name: 'mcp__memesh__message', input: { action: 'read', message_id: 'm1' } }] } },
       { type: 'user', session_id: sid, message: { content: [{ type: 'tool_result', tool_use_id: 'c1', content: JSON.stringify({ message }) }] } },
@@ -416,8 +598,33 @@ describe('four-action native conversation evidence (synthetic format fixtures)',
       { type: 'result', subtype: 'success', is_error: false, session_id: sid },
     ];
     expect(assertConversationReadTurn(conversationNativeTurn('claude', encode(rows), sid), expected, 'Read m1')).toBe(true);
+    expect(() => conversationNativeTurn('claude', encode([...rows, { ...catalog, commands: [{}] }]), sid)).toThrow(/command catalog/);
     expect(() => conversationNativeTurn('claude', encode(rows.filter(row => row.type !== 'user')), sid)).toThrow(/Unpaired/);
     expect(() => conversationNativeTurn('claude', encode([...rows, { type: 'wrapper', body }]), sid)).toThrow(/variant/);
+  });
+  it('accepts only one exact Claude negative send rejected before storage', () => {
+    const unknown = { recipient: 'missing', body: 'fixture' };
+    const rows = (rejection = { state: 'rejected', error: 'unknown_recipient' }) => [
+      { type: 'assistant', session_id: sid, message: { content: [{ type: 'tool_use', id: 'c1',
+        name: 'mcp__memesh__message', input: { action: 'send', kind: 'task', ...unknown } }] } },
+      { type: 'user', session_id: sid, message: { content: [{ type: 'tool_result', tool_use_id: 'c1',
+        is_error: true, content: `Tool "message" failed: ${JSON.stringify(rejection)}` }] } },
+      { type: 'result', subtype: 'success', is_error: false, session_id: sid },
+    ];
+    expect(() => conversationNativeTurn('claude', encode(rows()), sid)).toThrow(/result failed/);
+    const options = { unknownRecipient: unknown };
+    expect(conversationNativeTurn('claude', encode(rows()), sid, options).results.get('c1').isError).toBe(true);
+    expect(() => conversationNativeTurn('claude', encode(rows()), sid, { unknownRecipient: { ...unknown, body: 'other' } }))
+      .toThrow(/Wrong native unknown-recipient/);
+    expect(() => conversationNativeTurn('claude', encode(rows({ state: 'rejected', error: 'permission_denied' })), sid, options))
+      .toThrow(/did not reject the unknown recipient/);
+    const stored = { state: 'rejected', error: 'unknown_recipient', message_id: 'm1' };
+    expect(() => conversationNativeTurn('claude', encode(rows(stored)), sid, options))
+      .toThrow(/did not reject the unknown recipient/);
+    expect(() => conversationNativeTurn('claude', encode(rows()).replace('"is_error":true', '"is_error":"false"'), sid, options))
+      .toThrow(/result failed/);
+    expect(() => conversationNativeTurn('claude', encode(rows().map(row => row.type === 'result' ? row : { ...row, session_id: undefined })), sid, options))
+      .toThrow(/missing the exact session/);
   });
   it('supports native metadata without treating it as a tool call or delivery', () => {
     const warning = { type: 'item.completed', item: { id: 'item_0', type: 'error', message: 'private-canary' } };
@@ -473,6 +680,38 @@ describe('four-action native conversation evidence (synthetic format fixtures)',
     expect(checkRequiredJourneySteps(steps, { mode: 'conversation-pair', host: null })).toMatchObject({ checked: true });
     expect(missingRequiredSteps(steps, 'codex')).toContain('idle recipient started its own turn without a driver prompt');
     expect(missingRequiredSteps(steps, 'claude')).toContain('all four kinds delivered both directions with full body and three markers');
+  });
+
+  it('binds the durable offline delivery to the same native conversation after a fresh process', () => {
+    const sent_at = '2026-11-30T09:16:53.786Z';
+    const delivered_at = '2026-11-30T09:17:25.858Z';
+    const read_at = '2026-11-30T09:17:59.379Z';
+    const original = { id: 'm1', sender: 'peer', recipient: sid, recipient_host: 'codex', kind: 'task',
+      body: 'three markers', body_bytes: 13, reply_to: null, sent_at };
+    const before = { id: sid, host: 'codex', pid: 100 };
+    const after = { ...before, pid: 101 };
+    const events = [
+      { message_id: 'm1', event: 'queued', at: sent_at, detail: { actor: 'peer' } },
+      { message_id: 'm1', event: 'delivered', at: delivered_at, detail: { actor: sid, via: 'hook', hook: 'SessionStart' } },
+      { message_id: 'm1', event: 'read', at: read_at, detail: { actor: sid } },
+    ];
+    expect(assertOfflineResumeDelivery({ ...original, events }, original, before, after)).toEqual({ delivered_at, read_at });
+    expect(() => assertOfflineResumeDelivery({ ...original, events }, original, before, before)).toThrow(/new native process/);
+    expect(() => assertOfflineResumeDelivery({ ...original, events }, original, before, { ...after, id: 'sibling' })).toThrow(/same conversation/);
+    expect(() => assertOfflineResumeDelivery({ ...original, body: 'substitute', events }, original, before, after)).toThrow(/body mismatch/);
+    for (const delta of [{ hook: 'UserPromptSubmit' }, { via: 'read' }]) {
+      const replacement = { ...events[1], detail: { ...events[1].detail, ...delta } };
+      expect(() => assertOfflineResumeDelivery({ ...original, events: [events[0], replacement, events[2]] }, original, before, after))
+        .toThrow(/SessionStart/);
+    }
+    expect(() => assertOfflineResumeDelivery({ ...original, events: [events[0], events[2], events[1]] }, original, before, after))
+      .toThrow(/SessionStart/);
+    const reply = { message_id: 'm1', event: 'replied', at: read_at, detail: { actor: sid, reply: 'r1' } };
+    const roundTrip = { ...original, events: [...events, reply] };
+    expect(assertOfflineResumeDelivery(roundTrip, original, before, after, 'r1')).toEqual({ delivered_at, read_at });
+    expect(() => assertOfflineResumeDelivery(roundTrip, original, before, after, 'wrong')).toThrow(/exact offline reply/);
+    expect(() => assertOfflineResumeDelivery({ ...roundTrip, events: [...events, { ...reply, at: delivered_at }] }, original, before, after, 'r1'))
+      .toThrow(/exact offline reply/);
   });
 });
 
@@ -1161,6 +1400,14 @@ describe('runCodexProofTurn', () => {
 
 describe('required journey steps before PASS', () => {
   const asSteps = (names: readonly string[]) => names.map((name, index) => ({ step: index + 1, name, status: 'PASS' }));
+  const reportFor = (host: 'codex' | 'claude', steps: ReturnType<typeof summarizeNativeJourney>, observations: unknown[]) => {
+    const now = new Date().toISOString();
+    const core = Object.entries(CORE_JOURNEY_BOUNDARIES).map(([id, boundary]) => ({ id, status: 'PASS', boundary,
+      success: { observed: true }, failure: { observed: true }, effect_readback: { observed: true }, cleanup: { status: 'PASS', removed: true } }));
+    return { schema_version: LIVE_JOURNEY_SCHEMA_VERSION, host, mode: null, revision: THREAD,
+      dirty: false, dist_stale: false, verdict: 'PASS', started_at: now, finished_at: now, steps, observations,
+      registration_evidence: REQUIRED_REGISTRATION_EVIDENCE[host], core_journeys: core, outer_cleanup: { status: 'PASS', removed: true } };
+  };
 
   it('passes a run that has every required step in order, for each host with a list', () => {
     for (const host of ['codex', 'claude'] as const) {
@@ -1185,6 +1432,63 @@ describe('required journey steps before PASS', () => {
     [names[2], names[3]] = [names[3], names[2]];
     expect(missingRequiredSteps(asSteps(names), 'codex')).not.toEqual([]);
     expect(() => checkRequiredJourneySteps(asSteps(names), { host: 'codex', mode: null })).toThrow(/out of order/);
+  });
+
+  it('binds the ordered Codex v5 summary to all observed typed stages', () => {
+    const kinds = ['task', 'question', 'review_request', 'result'].map(kind => ({ kind }));
+    const idle = 'Codex idle round trip witnessed in the original native thread';
+    const busy = 'Codex busy round trip witnessed in the original native thread';
+    const reverse = 'Offline Claude resumed the original native conversation and read the Codex message';
+    const observations = [
+      ...asSteps(['normal native trust and private sources confirmed', 'two real host SessionStart registrations match native SID and PID']),
+      ...[idle, busy, reverse].flatMap(name => kinds.map(({ kind }) => ({ name, kind }))),
+      { name: 'Offline Codex resumed the original native conversation and read all four Claude messages', messages: kinds },
+      { name: 'unknown recipient rejected before storage' },
+      { name: 'Codex queue write failure preserved an undelivered body and recovered it in the same process',
+        transport: 'codex-queue', fault: 'write-unavailable' },
+      { name: 'all owned native children terminal' },
+    ].map((row, index) => ({ ...row, step: index + 1, status: 'PASS' }));
+    const summary = summarizeNativeJourney('codex', observations);
+    expect(summary[0].observation_steps).toEqual([3, 4, 5, 6]);
+    expect(summary[1].observation_steps).toEqual([1]);
+    expect(() => summarizeNativeJourney('codex', observations.filter(row => row.step !== 7))).toThrow(/four typed/);
+    expect(() => summarizeNativeJourney('codex', observations.filter(row => row.step !== observations.length))).toThrow(/children terminal/);
+    expect(() => summarizeNativeJourney('codex', [...observations, observations[0]])).toThrow(/timeline/);
+    const unqualifiedFault = observations.map(row => 'fault' in row ? { ...row, fault: 'unknown' } : row);
+    expect(() => summarizeNativeJourney('codex', unqualifiedFault)).toThrow(/approved native queue write interruption/);
+    const report = reportFor('codex', summary, observations);
+    expect(findUsableLiveJourneyReceipt([{ host: 'codex', path: 'synthetic', report, readError: null }], THREAD, 'codex').ok).toBe(true);
+  });
+
+  it('binds the Claude v5 summary to its attested arming and same-body disconnect recovery', () => {
+    const kinds = ['task', 'question', 'review_request', 'result'].map(kind => ({ kind }));
+    const hash = 'a'.repeat(64);
+    const disconnected = { message_id: MESSAGE_ID, body_sha256: 'b'.repeat(64) };
+    const observations = [
+      { name: 'normal native trust and private sources confirmed', claude_arming_template_sha256: hash },
+      { name: 'Claude startup used the owner-reviewed Channel instruction', source_step: 1, template_sha256: hash },
+      ...kinds.map(({ kind }) => ({ name: 'Claude idle Channel round trip witnessed in the original native session', kind })),
+      ...kinds.map(({ kind }) => ({ name: 'Claude busy Stop round trip witnessed in the original native session', kind })),
+      { name: 'Claude Channel child exited and the live host retained one undelivered message', ...disconnected },
+      ...kinds.map(({ kind }) => ({ name: 'Claude offline SessionStart round trip witnessed in the original native session', kind })),
+      { name: 'Claude Channel disconnect recovery round trip witnessed in the original native session', ...disconnected },
+      { name: 'two real host SessionStart registrations match native SID and PID' },
+      { name: 'All four native Claude sends were read by the original Codex conversation', messages: kinds },
+      { name: 'unknown recipient rejected before storage' },
+      { name: 'all owned native children terminal' },
+    ].map((row, index) => ({ ...row, step: index + 1, status: 'PASS' }));
+    const summary = summarizeNativeJourney('claude', observations);
+    expect(summary[1].observation_steps).toEqual([1, 2]);
+    expect(summary[8].observation_steps).toEqual([11, 16]);
+    expect(() => summarizeNativeJourney('claude', observations.filter(row => row.step !== 16))).toThrow(/disconnect recovery/);
+    expect(() => summarizeNativeJourney('claude', observations.map(row => row.step === 16 ? { ...row, body_sha256: hash } : row)))
+      .toThrow(/original pending body/);
+    expect(() => summarizeNativeJourney('claude', observations.map(row => row.step === 2 ? { ...row, source_step: 3 } : row)))
+      .toThrow(/source attestation/);
+    const report = reportFor('claude', summary, observations);
+    expect(findUsableLiveJourneyReceipt([{ host: 'claude', path: 'synthetic', report, readError: null }], THREAD, 'claude').ok).toBe(true);
+    const missingAttestation = { ...report, registration_evidence: { ...report.registration_evidence, trusted_instruction_attested: false } };
+    expect(findUsableLiveJourneyReceipt([{ host: 'claude', path: 'synthetic', report: missingAttestation, readError: null }], THREAD, 'claude').ok).toBe(false);
   });
 
   it('does not take one host\'s steps for another\'s', () => {
@@ -1951,6 +2255,10 @@ describe('Codex proof turn configuration', () => {
   it('verifies the server entry file in the cache like the other plugin files', () => {
     expect(CODEX_PLUGIN_CANDIDATE_FILES).toContain('dist/mcp/server.js');
     expect(CODEX_PLUGIN_CANDIDATE_FILES).toContain('.codex-plugin/mcp.json');
+    expect(CODEX_PLUGIN_CANDIDATE_FILES).toEqual(expect.arrayContaining([
+      'scripts/hooks/session-start.js', 'scripts/hooks/messages.js', 'scripts/hooks/prompt-recall.js',
+      'scripts/hooks/_generated/conversation-messages.js', 'scripts/hooks/_generated/capture-liveness.js',
+    ]));
     expect(CODEX_PLUGIN_CANDIDATE_FILES).not.toContain('dist/host-runtime/router.js');
     expect(CODEX_PLUGIN_CANDIDATE_FILES).not.toContain('dist/host-runtime/codex-session.js');
   });
