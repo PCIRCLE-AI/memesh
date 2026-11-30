@@ -18,7 +18,7 @@ jobs:
       - name: Verify the published trial package
         shell: pwsh
         env:
-          EXPECTED_REVISION: 7b652425807ea597b802d219daca24b185c21e8b
+          EXPECTED_REVISION: 2caa3f4113160f1a14dadc09c2214c274c3a7267
           NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
           NPM_CONFIG_FUND: 'false'
           NPM_CONFIG_AUDIT: 'false'
