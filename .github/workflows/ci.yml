@@ -1,5 +1,9 @@
-name: CI
+name: AC58 Windows npm next registry staging
 
+# Private staging copy of the dedicated workflow at
+# .github/workflows/ci.yml@25ecbbd913e9728a5394bc7ef8ed385083f40d7f
+# (previous successful run: 46491682111).  Do not dispatch before the exact
+# npm metadata below is visible; this file is next-only, never a latest promotion.
 on:
   workflow_dispatch:
 
@@ -15,10 +19,10 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.22.3'
-      - name: Verify the published trial package
+      - name: Verify the published next-only package
         shell: pwsh
         env:
-          EXPECTED_REVISION: 2caa3f4113160f1a14dadc09c2214c274c3a7267
+          EXPECTED_REVISION: dbbcca98e6e145e7909d6bd2f4d035cb99e7f382
           NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
           NPM_CONFIG_FUND: 'false'
           NPM_CONFIG_AUDIT: 'false'
@@ -51,25 +55,18 @@ jobs:
           Set-Location $env:HOME
           $npm = (Get-Command npm.cmd).Source
           $package = '@pcircle/memesh'
-          $version = '4.13.0'
-          $stable = '4.12.0'
+          $version = '4.13.1'
+          $stable = '4.13.0'
           $tags = Invoke-Checked $npm @('view', $package, 'dist-tags', '--json', '--prefer-online') | ConvertFrom-Json
-          if ($tags.next -ne $version -or $tags.latest -ne $stable) { throw 'Unexpected npm tags' }
+          if ($tags.next -ne $version -or $tags.latest -ne $stable) { throw 'Unexpected npm tags: next must be 4.13.1 and latest must remain 4.13.0' }
           $gitHead = (Invoke-Checked $npm @('view', "$package@$version", 'gitHead', '--prefer-online') | Out-String).Trim()
           if ($gitHead -ne $env:EXPECTED_REVISION) { throw "Unexpected npm gitHead $gitHead" }
           Write-Host "Official npm metadata: next=$version latest=$stable gitHead=$gitHead"
 
+          # A stable install must not follow next.  `memesh update` is manual,
+          # but still asks the product's channel-selection path; no package is
+          # installed if it correctly remains at stable/latest.
           $marker = 'ac58windowsregistry' + $env:GITHUB_RUN_ID
-          $env:NPM_CONFIG_PREFIX = Join-Path $root 'fresh-prefix'
-          $env:MEMESH_DIR = Join-Path $root 'fresh-data'
-          Invoke-Checked $npm @('install', '-g', "$package@next", '--prefer-online')
-          $freshCli = Join-Path $env:NPM_CONFIG_PREFIX 'memesh.cmd'
-          Assert-Version $freshCli $version
-          $freshMarker = $marker + 'fresh'
-          Invoke-Checked $freshCli @('remember', '--name', 'qa-fresh', '--type', 'note', '--obs', $freshMarker)
-          Assert-Memory $freshCli $freshMarker
-          Write-Host 'Fresh Windows install from npm next: exit 0, 4.13.0, write and readback'
-
           $env:NPM_CONFIG_PREFIX = Join-Path $root 'upgrade-prefix'
           $env:MEMESH_DIR = Join-Path $root 'upgrade-data'
           $cli = Join-Path $env:NPM_CONFIG_PREFIX 'memesh.cmd'
@@ -77,10 +74,23 @@ jobs:
           Assert-Version $cli $stable
           Invoke-Checked $cli @('remember', '--name', 'qa-upgrade', '--type', 'note', '--obs', $marker)
           Assert-Memory $cli $marker
-          Invoke-Checked $npm @('install', '-g', "$package@$version", '--prefer-online')
+          $status = Invoke-Checked $cli @('update') | Out-String
+          if ($status -notmatch 'Already on the newest version for this install \(4\.13\.0\)') { throw $status }
+          Assert-Version $cli $stable
+          Assert-Memory $cli $marker
+          Write-Host 'Stable Windows install remained on latest 4.13.0 while next is 4.13.1'
+
+          # Explicit trial opt-in must retain the same MeMesh database.
+          Invoke-Checked $npm @('install', '-g', "$package@next", '--prefer-online')
           Assert-Version $cli $version
           Assert-Memory $cli $marker
-          Write-Host 'Manual Windows npm-global upgrade from 4.12.0: exit 0 and existing memory preserved'
+          Write-Host 'Explicit Windows npm-global install of next preserved existing memory'
+
+          $status = Invoke-Checked $cli @('update') | Out-String
+          if ($status -notmatch 'Already on the newest version for this install \(4\.13\.1\)') { throw $status }
+          Assert-Version $cli $version
+          Assert-Memory $cli $marker
+          Write-Host 'Trial Windows install recognizes its current next version'
 
           $launcher = Join-Path $env:NPM_CONFIG_PREFIX 'node_modules/@pcircle/memesh/dist/core/npm-launch.js'
           $module = ([uri] $launcher).AbsoluteUri
@@ -100,15 +110,22 @@ jobs:
           Invoke-Checked node @('--input-type=module', '-e', $probe, $module)
           Write-Host 'Product Windows npm launcher: npm --version exit 0'
 
-          $status = Invoke-Checked $cli @('update') | Out-String
-          if ($status -notmatch 'Already on the newest version') { throw $status }
-          Assert-Version $cli $version
-          Write-Host 'Built-in update with no newer next target: exit 0, reports current version'
-
           $result = Invoke-Checked $cli @('update', '--reinstall') | Out-String
           Write-Host ($result.Trim())
-          if ($result -notmatch 'Reinstalled 4\.13\.0 \(source verified; database backup: (.+)\)\.') { throw 'Verified reinstall was not witnessed' }
+          if ($result -notmatch 'Reinstalled 4\.13\.1 \(source verified; database backup: (.+)\)\.') { throw 'Verified reinstall was not witnessed' }
           if (-not (Test-Path -LiteralPath $Matches[1] -PathType Leaf)) { throw 'Updater database backup is missing' }
           Assert-Version $cli $version
           Assert-Memory $cli $marker
           Write-Host 'Built-in same-version verified reinstall: exit 0 and existing memory preserved'
+
+          # Retain the existing workflow's clean-consumer evidence as a second
+          # isolated install, rather than treating the upgrade test as fresh.
+          $env:NPM_CONFIG_PREFIX = Join-Path $root 'fresh-prefix'
+          $env:MEMESH_DIR = Join-Path $root 'fresh-data'
+          Invoke-Checked $npm @('install', '-g', "$package@next", '--prefer-online')
+          $freshCli = Join-Path $env:NPM_CONFIG_PREFIX 'memesh.cmd'
+          Assert-Version $freshCli $version
+          $freshMarker = $marker + 'fresh'
+          Invoke-Checked $freshCli @('remember', '--name', 'qa-fresh', '--type', 'note', '--obs', $freshMarker)
+          Assert-Memory $freshCli $freshMarker
+          Write-Host 'Fresh Windows install from npm next: exit 0, 4.13.1, write and readback'
