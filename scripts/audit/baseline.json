@@ -486,6 +486,16 @@
       "reason": "entity.observations is typed string[] (non-optional) on every Entity recallWithConflicts() returns; same defensive-only ?? [] as the tags line immediately above.",
       "triaged": "2026-09-28 #494 recall-response-size: recall-agent-view.ts introduced; re-keyed 2026-09-28 (bytesWith()/cutToFit added and packObservations' early return removed, all above, across several passes); currently :154, statement byte-identical to the pre-simplification-pass :155; re-keyed 2026-10-03 154→163 (M1 project binding added lines above; statement byte-identical); re-keyed 2026-11-02 after recall data notice addition; statement byte-identical"
     },
+    "C5 src/core/recall-agent-view.ts#dfc3b831": {
+      "class": "SAFE-OPTIONAL-COLLECTION",
+      "reason": "The projection counts only supplied relation details. An absent relation list contributes zero bytes and the output retains the field's absence.",
+      "triaged": "#632 bounded relation details"
+    },
+    "C5 src/core/recall-agent-view.ts#bef74dc2": {
+      "class": "SAFE-OPTIONAL-COLLECTION",
+      "reason": "The uncapped projection derives project labels from the supplied tags, just like the capped projection. Missing tags supply no labels.",
+      "triaged": "#631 and #632 normal-size projection"
+    },
     "C5 src/core/recall-agent-view.ts#b3596487": {
       "class": "SAFE-OPTIONAL-COLLECTION",
       "reason": "Omitted tags are no tags, so the memory belongs to no project: projects is [], which the response reports as exactly that. Nothing reads as success from it.",
