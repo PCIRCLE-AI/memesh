@@ -40,6 +40,34 @@ describe("CLI conversation messages", () => {
     expect(help.status).toBe(0); for (const action of ["discover", "send", "read", "status"]) expect(help.stdout).toContain(action);
     expect(help.stdout).not.toContain("intake"); expect(fs.existsSync(path.join(root, "knowledge-graph.db"))).toBe(false);
   });
+  it("diagnoses the exact registered recipient without changing the normal discover response", () => {
+    const { root } = fixture();
+    const normal = run(root, "sender", ["message", "discover"]);
+    expect(normal.status, normal.stderr).toBe(0);
+    expect(Object.keys(JSON.parse(normal.stdout))).toEqual(["conversations"]);
+
+    const diagnostic = run(root, "sender", ["message", "discover", "--diagnose", "receiver"]);
+    expect(diagnostic.status, diagnostic.stderr).toBe(0);
+    expect(JSON.parse(diagnostic.stdout)).toMatchObject({
+      conversations: [{ address: "receiver", online: true }],
+      sender: { address: "sender", status: "online" },
+      network: { status: "not_joined", bridge: null, relay: null },
+      recipient: { address: "receiver", status: "online", project: "unverified" },
+    });
+    expect(fs.existsSync(path.join(root, "knowledge-graph.db"))).toBe(false);
+  });
+  it("keeps missing identity, unobserved remote registration and an unjoined network distinct", () => {
+    const { root, store } = fixture();
+    const diagnostic = run(root, undefined, ["message", "discover", "--diagnose", "test@remote"]);
+    expect(diagnostic.status, diagnostic.stderr).toBe(0);
+    expect(JSON.parse(diagnostic.stdout)).toMatchObject({
+      conversations: [],
+      sender: { address: null, status: "no_host_identity" },
+      network: { status: "not_joined", bridge: null },
+      recipient: { address: "test@remote", status: "registration_not_observed", peer_in_roster: null },
+    });
+    expect(store.status()).toEqual([]);
+  });
   it("sends stdin as the host conversation and exposes owner audit status", () => {
     const { root, store } = fixture(); store.close(); stores.pop();
     const sent = run(root, "sender", ["message", "send", "--recipient", "receiver", "--kind", "question", "--payload-stdin"], "START\nMID\nEND");

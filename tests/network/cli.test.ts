@@ -89,6 +89,18 @@ describe('memesh network, as a person or script runs it', () => {
     expect(json.dataDirExists).toBe(false);
   });
 
+  it('the internal pairing endpoint has a bounded structured preflight and creates nothing', () => {
+    const home = makeHome();
+    homes.push(home);
+    const { MEMESH_DIR: _dir, MEMESH_DB_PATH: _db, ...env } = process.env;
+    const result = spawnSync(process.execPath, [tree.cli, 'network', 'pair', '--accept'], {
+      encoding: 'utf8', env: { ...env, HOME: home, USERPROFILE: home }, input: JSON.stringify({ v: 1, op: 'preflight' }),
+    });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({ v: 1, ok: true, protocol: 'memesh-network-pair/1', status: { joined: false } });
+    expect(fs.existsSync(path.join(home, '.memesh'))).toBe(false);
+  });
+
   it('up and down for someone who never joined start and create nothing', () => {
     const up = cli('up');
     expect(up.status).toBe(1);

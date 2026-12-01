@@ -9413,7 +9413,8 @@ __export(auto_update_exports, {
   stripMultilineStrings: () => stripMultilineStrings,
   sweepWorkDirs: () => sweepWorkDirs,
   unsafeTarEntries: () => unsafeTarEntries,
-  updateControlDir: () => updateControlDir
+  updateControlDir: () => updateControlDir,
+  verifyReleaseForPluginRepair: () => verifyReleaseForPluginRepair
 });
 import { spawn, spawnSync } from "child_process";
 import { createHash as createHash5, X509Certificate } from "crypto";
@@ -10161,6 +10162,17 @@ function readRegistryTags(exec = defaultExec) {
     return null;
   }
 }
+function verifyReleaseForPluginRepair(packageRoot3, version2) {
+  const staged = stageAndVerify(productionDeps(packageRoot3, version2), version2);
+  if (!staged.ok)
+    return { ok: false, reason: staged.code };
+  return {
+    ok: true,
+    gitCommit: staged.gitCommit,
+    releaseRoot: staged.packageRoot,
+    cleanup: staged.cleanup
+  };
+}
 function unchanged(staged) {
   try {
     return sha512Integrity(staged.tarball) === staged.integrity;
@@ -10291,7 +10303,7 @@ function stageAndVerify(deps, target) {
   }
   if (typeof lockIntegrity !== "string" || lockIntegrity !== `sha512-${createHash5("sha512").update(bytes).digest("base64")}`)
     return fail(AUTO_UPDATE_REASONS.tarballMismatch, "integrity differs from the verified install");
-  return { ok: true, tarball, integrity: lockIntegrity, gitCommit: verdict.gitCommit, cleanup };
+  return { ok: true, tarball, integrity: lockIntegrity, gitCommit: verdict.gitCommit, packageRoot: unpacked, cleanup };
 }
 function stripMultilineStrings(toml) {
   return toml.replace(/"""[\s\S]*?"""|'''[\s\S]*?'''/g, '""');
@@ -12799,7 +12811,8 @@ var init_version_check = __esm({
 // dist/core/doctor-fixes.js
 import fs18 from "node:fs";
 import path17 from "node:path";
-import { randomBytes as randomBytes2 } from "node:crypto";
+import { createHash as createHash8, randomBytes as randomBytes2 } from "node:crypto";
+import { spawnSync as spawnSync3 } from "node:child_process";
 function removeRetiredConfigKeys() {
   const configPath = getConfigPath();
   if (!fs18.existsSync(configPath)) {
@@ -12874,16 +12887,137 @@ function pluginHostFromDoctorCheck(check2) {
     return "claude-code";
   throw new Error("The plugin host for this repair is unknown; re-run memesh doctor first.");
 }
-function refreshPluginCache(packageRoot3, host) {
-  const started = startReinstall(packageRoot3);
-  return { host, command: PLUGIN_REFRESH_COMMANDS[host], exitCode: 0, output: started.message, restartRequired: true };
+function currentPluginCacheHost(packageRoot3, packageVersion2, check2) {
+  if (check2.id !== "plugin-cache")
+    return null;
+  const host = pluginHostFromDoctorCheck(check2);
+  const cache2 = path17.join(pluginHostConfigRoot(host), "plugins", "cache", "pcircle-memesh", "memesh");
+  return detectPluginHost(packageRoot3) === host && !path17.relative(cache2, path17.dirname(packageRoot3)) && path17.basename(packageRoot3) === packageVersion2 ? host : null;
 }
+function startPluginCacheReinstall(packageRoot3, host) {
+  return { host, command: PLUGIN_REFRESH_COMMANDS[host], exitCode: 0, output: startReinstall(packageRoot3).message, restartRequired: true };
+}
+function refreshPluginCache(packageRoot3, host) {
+  if (host !== "claude-code") {
+    throw new Error("Codex plugin caches are not repaired automatically from this install; run the verified reinstall using the installed Codex plugin CLI.");
+  }
+  const target = uniqueCanonicalClaudeTarget();
+  assertNoLiveHosts();
+  const repairScript = path17.join(packageRoot3, "scripts", "upgrade-plugin.sh");
+  if (!regularFile(repairScript))
+    throw new Error("The current MeMesh installation has no Claude cache repair script.");
+  const engineFromTarget = path17.relative(fs18.realpathSync(target.installPath), fs18.realpathSync(repairScript));
+  if (!path17.isAbsolute(engineFromTarget) && !engineFromTarget.startsWith(".." + path17.sep)) {
+    throw new Error("Run memesh doctor from a separate MeMesh installation to repair this Claude cache.");
+  }
+  const verified = verifyReleaseForPluginRepair(packageRoot3, target.version);
+  if (!verified.ok)
+    throw new Error(`Could not verify the recorded ${target.version} release; the Claude cache was not changed (${verified.reason}).`);
+  try {
+    const current = uniqueCanonicalClaudeTarget();
+    if (current.installPath !== target.installPath || current.registryFingerprint !== target.registryFingerprint) {
+      throw new Error("The selected Claude cache changed while verifying the release; run doctor again.");
+    }
+    assertNoLiveHosts();
+    const run = spawnSync3("bash", [repairScript], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CLAUDE_CONFIG_DIR: target.configRoot,
+        MEMESH_UPGRADE_PIN_COMMIT: verified.gitCommit,
+        MEMESH_UPGRADE_EXPECT_VERSION: target.version,
+        MEMESH_UPGRADE_REPAIR_ENTRY_SHA256: target.registryFingerprint,
+        MEMESH_UPGRADE_PLUGIN_SOURCE_ONLY: "0"
+      }
+    });
+    if (run.status !== 0 || run.error)
+      throw new Error("The verified cache replacement did not complete.");
+    const installed = uniqueCanonicalClaudeTarget();
+    if (installed.installPath !== target.installPath || installed.commit !== verified.gitCommit || !criticalCacheFilesMatch(target.installPath, verified.releaseRoot)) {
+      throw new Error("The Claude registry and runtime files did not read back as the verified release.");
+    }
+  } finally {
+    verified.cleanup();
+  }
+  return {
+    host,
+    command: PLUGIN_REFRESH_COMMANDS[host],
+    exitCode: 0,
+    output: `Repaired the canonical Claude Code cache for ${target.version} from a source-verified release. Restart Claude Code before using it.`,
+    restartRequired: true
+  };
+}
+function assertNoLiveHosts() {
+  const live = liveHostPids(updateControlDir());
+  if (live === null)
+    throw new Error("Could not verify whether a MeMesh host is running; the Claude cache was not changed.");
+  if (live.length > 0)
+    throw new Error("A MeMesh host is still running; close it before repairing the Claude cache.");
+}
+function regularFile(file2) {
+  try {
+    const stat2 = fs18.lstatSync(file2);
+    return stat2.isFile() && !stat2.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+function criticalCacheFilesMatch(cache2, release) {
+  try {
+    return CLAUDE_RELEASE_FILES.every((relative) => {
+      const cached2 = path17.join(cache2, relative);
+      return regularFile(cached2) && fs18.readFileSync(cached2).equals(fs18.readFileSync(path17.join(release, relative)));
+    });
+  } catch {
+    return false;
+  }
+}
+function uniqueCanonicalClaudeTarget() {
+  const configRoot = pluginHostConfigRoot("claude-code");
+  const registryPath = path17.join(configRoot, "plugins", "installed_plugins.json");
+  let entries;
+  try {
+    const registry2 = JSON.parse(fs18.readFileSync(registryPath, "utf8"));
+    entries = registry2.plugins?.["memesh@pcircle-memesh"];
+  } catch {
+    throw new Error("The Claude plugin registry is unreadable; the cache was not changed.");
+  }
+  if (!Array.isArray(entries) || entries.length !== 1) {
+    throw new Error("The Claude plugin registry does not identify one cache to repair; the cache was not changed.");
+  }
+  const entry = entries[0];
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    throw new Error("The Claude plugin registry entry is malformed; the cache was not changed.");
+  }
+  const record2 = entry;
+  if (typeof record2.installPath !== "string" || typeof record2.version !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(record2.version)) {
+    throw new Error("The Claude plugin registry has no canonical versioned cache target; the cache was not changed.");
+  }
+  const cacheRoot = path17.join(configRoot, "plugins", "cache", "pcircle-memesh", "memesh");
+  const installPath = path17.resolve(record2.installPath);
+  if (installPath !== path17.join(cacheRoot, record2.version)) {
+    throw new Error("The Claude plugin registry points outside its canonical cache target; the cache was not changed.");
+  }
+  try {
+    const stat2 = fs18.lstatSync(installPath);
+    const realConfig = fs18.realpathSync(configRoot);
+    if (!stat2.isDirectory() || fs18.realpathSync(installPath) !== path17.join(realConfig, path17.relative(configRoot, installPath))) {
+      throw new Error("not a canonical directory");
+    }
+  } catch {
+    throw new Error("The canonical Claude plugin cache is missing or unsafe to replace; the cache was not changed.");
+  }
+  const registryFingerprint = createHash8("sha256").update(JSON.stringify(record2)).digest("hex");
+  return { configRoot, installPath, version: record2.version, registryFingerprint, commit: record2.gitCommitSha };
+}
+var CLAUDE_RELEASE_FILES;
 var init_doctor_fixes = __esm({
   "dist/core/doctor-fixes.js"() {
     "use strict";
     init_config();
     init_install_channel();
     init_auto_update();
+    CLAUDE_RELEASE_FILES = ["scripts/hooks/session-start.js", "dist/core/auto-update.js"];
   }
 });
 
@@ -33651,7 +33785,7 @@ var init_codex_session_principal = __esm({
 
 // dist/core/continuation.js
 import { execFileSync as execFileSync5 } from "node:child_process";
-import { createHash as createHash10 } from "node:crypto";
+import { createHash as createHash11 } from "node:crypto";
 import fs21 from "node:fs";
 import os3 from "node:os";
 import path20 from "node:path";
@@ -33726,7 +33860,7 @@ function continuationLines(project, cwd, currentSession, task, now = Date.now())
     if (!fs21.lstatSync(scope.directory).isDirectory())
       return [];
     const files = fs21.opendirSync(scope.directory);
-    const operations = [];
+    const operations2 = [];
     try {
       for (let count = 0; ; count++) {
         const entry = files.readSync();
@@ -33738,12 +33872,12 @@ function continuationLines(project, cwd, currentSession, task, now = Date.now())
           continue;
         const operation2 = readOperation(path20.join(scope.directory, entry.name), now);
         if (operation2 && operation2.session !== currentSession)
-          operations.push(operation2);
+          operations2.push(operation2);
       }
     } finally {
       files.closeSync();
     }
-    const relevant = operations.filter((op) => op.task === void 0 || op.task === task);
+    const relevant = operations2.filter((op) => op.task === void 0 || op.task === task);
     const open2 = relevant.filter((op) => op.returned === void 0);
     if (open2.length > 1)
       return ["More than one earlier shell request in this worktree has an unknown result. Confirm the intended operation before continuing."];
@@ -33774,7 +33908,7 @@ var init_continuation = __esm({
     MAX_AGE_MS = 7 * 24 * 60 * 60 * 1e3;
     MAX_FILES_READ = 64;
     RECORD_NAME = /^[0-9a-f]{64}\.json$/;
-    sha = (value) => createHash10("sha256").update(JSON.stringify(value)).digest("hex");
+    sha = (value) => createHash11("sha256").update(JSON.stringify(value)).digest("hex");
     validRevision = (value) => typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
   }
 });
@@ -35556,7 +35690,7 @@ var init_install_hooks = __esm({
 });
 
 // dist/core/doctor-journey.js
-import { spawn as spawn4, spawnSync as spawnSync3 } from "node:child_process";
+import { spawn as spawn4, spawnSync as spawnSync4 } from "node:child_process";
 import crypto from "node:crypto";
 import fs27 from "node:fs";
 import os4 from "node:os";
@@ -35590,7 +35724,7 @@ function journeyEnv(scratch, base = process.env, platform = process.platform) {
 function killCommandFor(platform, pid, systemRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT ?? "C:\\Windows") {
   return platform === "win32" ? { kind: "taskkill", command: path26.win32.join(systemRoot, "System32", "taskkill.exe"), args: ["/pid", String(pid), "/T", "/F"] } : { kind: "group", pid };
 }
-function descendantPids(root, run = spawnSync3) {
+function descendantPids(root, run = spawnSync4) {
   for (const ps of ["/bin/ps", "/usr/bin/ps"]) {
     const r = run(ps, ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
     if (r.error || r.status !== 0)
@@ -35622,7 +35756,7 @@ function descendantPids(root, run = spawnSync3) {
   }
   return [];
 }
-function killTree(child, platform = process.platform, run = spawnSync3, outputOpen = true) {
+function killTree(child, platform = process.platform, run = spawnSync4, outputOpen = true) {
   if (child.pid === void 0)
     return false;
   const exited = child.exitCode != null || child.signalCode != null;
@@ -35678,7 +35812,7 @@ function cleanUpOnSignals() {
   for (const signal of CLEANUP_SIGNALS) {
     const listener = () => {
       for (const child of liveChildren)
-        killTree(child, process.platform, spawnSync3, outputStillOpen(child));
+        killTree(child, process.platform, spawnSync4, outputStillOpen(child));
       const stuck = [];
       for (const dir of liveScratch) {
         try {
@@ -35725,7 +35859,7 @@ function runChild(entry, args, stdin, env, cwd, budgetMs) {
       clearTimeout(clocks.grace);
       if (child) {
         if (killGroup)
-          killTree(child, process.platform, spawnSync3, outputStillOpen(child));
+          killTree(child, process.platform, spawnSync4, outputStillOpen(child));
         liveChildren.delete(child);
         child.stdout?.destroy();
         child.stderr?.destroy();
@@ -36582,7 +36716,7 @@ var init_public_network_context = __esm({
 });
 
 // dist/core/conversation-message-migration.js
-import { createHash as createHash12 } from "node:crypto";
+import { createHash as createHash13 } from "node:crypto";
 import fs30 from "node:fs";
 import path30 from "node:path";
 function legacyConversationArchiveFiles(graph, target) {
@@ -36697,7 +36831,7 @@ function session(value) {
   return value;
 }
 function legacyIdentity(project, name) {
-  return LEGACY_CONVERSATION_PREFIX + createHash12("sha256").update(JSON.stringify([project, name])).digest("hex");
+  return LEGACY_CONVERSATION_PREFIX + createHash13("sha256").update(JSON.stringify([project, name])).digest("hex");
 }
 function canonical(value) {
   if (Array.isArray(value))
@@ -37695,6 +37829,42 @@ var init_conversation_wake = __esm({
 });
 
 // dist/transports/conversation-messaging.js
+function discoverConversations(store) {
+  return store.discover().map(({ id, host, machine, online }) => ({
+    address: machine === store.machine ? id : id + "@" + machine,
+    host,
+    machine,
+    online
+  }));
+}
+async function diagnoseConversationDiscovery(session2, recipient, readNetwork) {
+  const store = new ConversationMessages();
+  let conversations;
+  try {
+    conversations = discoverConversations(store);
+  } finally {
+    store.close();
+  }
+  const network = await readNetwork().catch(() => null);
+  const peer = recipient?.split("@")[1];
+  const sender = session2 ? conversations.find((row) => row.address === session2) : void 0;
+  const target = recipient ? conversations.find((row) => row.address === recipient) : void 0;
+  const networkState = network === null ? "unknown" : network.joined ? "joined" : "not_joined";
+  const bridge = !network?.joined ? null : network.bridge.unresponsive ? "unresponsive" : network.bridge.running ? "running" : "stopped";
+  const member = peer && network?.joined ? network.members.some((row) => row.name.toLowerCase() === peer) : null;
+  return {
+    conversations: recipient ? target ? [target] : [] : conversations,
+    sender: { address: session2 ?? null, status: sender ? sender.online ? "online" : "offline" : session2 ? "unregistered" : "no_host_identity" },
+    network: { status: networkState, bridge, relay: network?.joined ? network.bridge.relay_state : null },
+    recipient: recipient ? {
+      address: recipient,
+      status: target ? target.online ? "online" : "offline" : "registration_not_observed",
+      peer_in_roster: member,
+      project: "unverified"
+    } : null,
+    hint: peer && !target ? "Verify the peer membership and bridge on both machines, then check registration in the exact target host session." : !sender ? "Send from the registered host conversation; run this diagnostic there to check its identity." : void 0
+  };
+}
 async function executeConversationMessageAction(input2, context) {
   const action2 = ConversationMessageActionSchema.parse(input2);
   if (action2.action !== "discover" && !(context.owner && action2.action === "status") && !context.session) {
@@ -37704,7 +37874,7 @@ async function executeConversationMessageAction(input2, context) {
   try {
     switch (action2.action) {
       case "discover":
-        return { conversations: store.discover().map(({ id, host, machine, online }) => ({ address: machine === store.machine ? id : `${id}@${machine}`, host, machine, online })) };
+        return { conversations: discoverConversations(store) };
       case "status":
         return { messages: store.status(context.owner ? void 0 : context.session, action2.message_id) };
       case "read":
@@ -64892,7 +65062,7 @@ var require_ip_address = __commonJS({
 import { isIPv6 } from "node:net";
 import { isIPv6 as isIPv62 } from "node:net";
 import { Buffer as Buffer2 } from "node:buffer";
-import { createHash as createHash16 } from "node:crypto";
+import { createHash as createHash17 } from "node:crypto";
 import { isIP as isIP2 } from "node:net";
 function ipKeyGenerator(ip, ipv6Subnet = 56) {
   if (isIPv6(ip)) {
@@ -65080,7 +65250,7 @@ var init_dist = __esm({
       return resetSeconds;
     };
     getPartitionKey = (key) => {
-      const hash3 = createHash16("sha256");
+      const hash3 = createHash17("sha256");
       hash3.update(key);
       const partitionKey = hash3.digest("hex").slice(0, 12);
       return Buffer2.from(partitionKey).toString("base64");
@@ -66084,7 +66254,7 @@ var init_sentence = __esm({
 
 // dist/core/transcript-source.js
 import fs42 from "fs";
-import { createHash as createHash17 } from "node:crypto";
+import { createHash as createHash18 } from "node:crypto";
 import path42 from "path";
 function readTranscriptSnapshot(transcriptPath, expected) {
   return readTranscriptSnapshotWithin(transcriptPath, expected, MAX_TRANSCRIPT_SOURCE_BYTES).snapshot;
@@ -66124,7 +66294,7 @@ function readTranscriptSnapshotWithin(transcriptPath, expected, aggregateBytesRe
     if (after.dev !== before.dev || after.ino !== before.ino || after.size !== before.size || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) {
       return { snapshot: null, aggregateLimitExceeded: false };
     }
-    const contentHash = createHash17("sha256").update(bytes).digest("hex");
+    const contentHash = createHash18("sha256").update(bytes).digest("hex");
     if (expected && contentHash !== expected.contentHash)
       return { snapshot: null, aggregateLimitExceeded: false };
     return { snapshot: { bytes, contentHash, ...identity }, aggregateLimitExceeded: false };
@@ -66442,7 +66612,7 @@ var init_guards = __esm({
 });
 
 // dist/core/product-improvements.js
-import { createHash as createHash18 } from "node:crypto";
+import { createHash as createHash19 } from "node:crypto";
 function clean2(label, value, max) {
   const normalized = value.replace(/\s+/g, " ").trim();
   if (!normalized)
@@ -66514,7 +66684,7 @@ __export(dreamer_exports, {
   listProposals: () => listProposals,
   rejectProposal: () => rejectProposal
 });
-import { createHash as createHash19 } from "node:crypto";
+import { createHash as createHash20 } from "node:crypto";
 function collisionSafeName(db2, proposed, kind, proposalId2) {
   const taken = db2.prepare("SELECT 1 FROM entities WHERE name = ?").get(proposed) !== void 0;
   return taken ? `${proposed} (${kind} #${proposalId2})` : proposed;
@@ -66632,7 +66802,7 @@ function executeWorkPackage(db2, input2, context = {}) {
   const execute = () => {
     const project = input2.action === "prepare" ? input2.project : input2.ref.project;
     const kind = input2.action === "prepare" ? input2.kind : input2.ref.kind;
-    const hash3 = (value) => createHash19("sha256").update(JSON.stringify(value)).digest("hex");
+    const hash3 = (value) => createHash20("sha256").update(JSON.stringify(value)).digest("hex");
     if (input2.action !== "prepare") {
       const submitted = input2.action === "submit" ? input2.result : void 0;
       if (submitted && holdsSecret([submitted.name, ...submitted.observations, ...submitted.tags])) {
@@ -68172,7 +68342,7 @@ __export(doctor_exports, {
 import fs45 from "fs";
 import os7 from "os";
 import path45 from "path";
-import { createHash as createHash20 } from "crypto";
+import { createHash as createHash21 } from "crypto";
 import { createRequire as createRequire2 } from "module";
 import { execFileSync as execFileSync8 } from "child_process";
 function countH2Headings(content) {
@@ -69061,6 +69231,23 @@ function defaultMarketplaceHeadSha(host) {
     return null;
   }
 }
+function localClaudeReleaseFiles(version2) {
+  if (!/^\d+\.\d+\.\d+$/.test(version2))
+    return null;
+  const dir = path45.join(pluginHostConfigRoot("claude-code"), "plugins", "marketplaces", "pcircle-memesh");
+  const git = (...args) => execFileSync8("git", ["-C", dir, ...args], { timeout: 1500, maxBuffer: 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    const origin = git("config", "--local", "--get", "remote.origin.url").toString().trim();
+    if (!/^(?:https:\/\/github\.com\/|git@github\.com:)PCIRCLE-AI\/memesh(?:-llm-memory)?(?:\.git)?$/i.test(origin))
+      return null;
+    const commit = git("rev-parse", "--verify", "refs/tags/v" + version2 + "^{commit}").toString().trim();
+    if (!/^[0-9a-f]{40}$/.test(commit))
+      return null;
+    return { commit, hashes: CLAUDE_RELEASE_FILES.map((file2) => createHash21("sha256").update(git("show", commit + ":" + file2)).digest("hex")) };
+  } catch {
+    return null;
+  }
+}
 function readCodexInstallRevision(root, readFileSyncImpl) {
   const parsed = parseJsonFile(path45.join(root, ".codex-marketplace-install.json"), readFileSyncImpl);
   if (!parsed.ok)
@@ -69160,7 +69347,7 @@ function defaultPluginCacheDiscovery(readFileSyncImpl, existsSyncImpl) {
   }
   return discovered;
 }
-function inspectPluginCacheCurrency(installChannel, pluginHost, packageRoot3, installedPluginsPath, readFileSyncImpl, existsSyncImpl, marketplaceHeadShaImpl) {
+function inspectPluginCacheCurrency(installChannel, pluginHost, packageRoot3, installedPluginsPath, readFileSyncImpl, existsSyncImpl, marketplaceHeadShaImpl, claudeReleaseFilesImpl) {
   if (installChannel !== "plugin-marketplace")
     return null;
   const host = pluginHost === "codex" ? "codex" : "claude-code";
@@ -69206,9 +69393,23 @@ function inspectPluginCacheCurrency(installChannel, pluginHost, packageRoot3, in
     }
   }
   const marketplaceSha = marketplaceHeadShaImpl(host);
+  const release = host === "claude-code" && recordedVersion ? claudeReleaseFilesImpl(recordedVersion) : null;
   if (!installedSha || !marketplaceSha) {
     const missing = !installedSha ? installedMissing : `the ${hostLabel} marketplace snapshot has no readable commit`;
     return pluginCacheUnverifiable(host, missing);
+  }
+  if (release) {
+    const matches = CLAUDE_RELEASE_FILES.every((file2, index) => {
+      try {
+        return createHash21("sha256").update(readFileSyncImpl(path45.join(packageRoot3, file2))).digest("hex") === release.hashes[index];
+      } catch {
+        return false;
+      }
+    });
+    if (!matches || installedSha !== release.commit) {
+      return createCheck("plugin-cache", "Claude Code cache differs from the local release tag", "warn", "The installed source record or runtime files differ from the local v" + recordedVersion + " tag (" + release.commit.slice(0, 8) + ").", "Run `memesh doctor --fix` to verify the official release and repair this Claude cache when its host is idle.", { params: { host: hostLabel } }, "plugin-cache-refresh");
+    }
+    return createCheck("plugin-cache", "Claude Code cache matches the local release tag", "pass", "The source record and checked runtime files match " + release.commit.slice(0, 8) + ". Start a fresh Claude session to verify the loaded plugin.");
   }
   if (installedSha === marketplaceSha) {
     return createCheck("plugin-cache", `Plugin cache source record is current (${hostLabel})`, "pass", `The plugin cache records marketplace commit ${marketplaceSha.slice(0, 8)}, which matches the current marketplace snapshot.`);
@@ -69222,7 +69423,11 @@ function inspectPluginCacheCurrency(installChannel, pluginHost, packageRoot3, in
   if (recordedVersion !== null && typeof runningVersion === "string" && recordedVersion !== runningVersion) {
     return createCheck("plugin-cache", `Plugin cache source record is current (${hostLabel})`, "warn", `${hostLabel}'s record says version ${recordedVersion} is installed from commit ${installedSha.slice(0, 8)}, but the plugin running here is ${runningVersion}: the cache and the record disagree.`, "Run `memesh update --reinstall`: it puts the verified release back (source check, commit on main, pinned dependencies, read-back) and rewrites the record.", { code: "plugin-cache.stale", params });
   }
-  return createCheck("plugin-cache", `Plugin cache source record is current (${hostLabel})`, "pass", `The plugin cache records commit ${installedSha.slice(0, 8)}; the ${hostLabel} marketplace now records ${marketplaceSha.slice(0, 8)}. MeMesh has not checked whether this installation was built from a release. If you doubt this copy, run \`memesh update --reinstall\` to put it back through the release checks.`, void 0, { code: "plugin-cache.behind-marketplace", params });
+  return {
+    ...createInfo("plugin-cache", `Plugin cache release source unverified (${hostLabel})`, `The plugin cache records commit ${installedSha.slice(0, 8)}; the ${hostLabel} marketplace now records ${marketplaceSha.slice(0, 8)}. MeMesh has not checked whether this installation was built from a release. If you doubt this copy, run \`memesh update --reinstall\` from that plugin's CLI to put it back through the release checks.`),
+    code: "plugin-cache.behind-marketplace",
+    params
+  };
 }
 function isClaudeChannelCommand(command) {
   if (command === "memesh-host-claude")
@@ -69472,7 +69677,7 @@ function verifySkillsManifest(packageRoot3, existsSyncImpl, readFileSyncImpl, in
     let actualHash;
     try {
       const buf = readFileSyncImpl(full);
-      actualHash = createHash20("sha256").update(buf).digest("hex");
+      actualHash = createHash21("sha256").update(buf).digest("hex");
     } catch (err) {
       mismatches.push(`${entry.path} (read error: ${err instanceof Error ? err.message : "unknown"})`);
       continue;
@@ -69563,7 +69768,7 @@ function summarizeOverallStatus(checks) {
   return "PASS";
 }
 async function runDoctor(options) {
-  const { packageRoot: packageRoot3, packageVersion: packageVersion2, probeHttp = false, httpBaseUrl = "http://127.0.0.1:3737", platform = process.platform, envImpl = process.env, openDatabaseImpl = openDatabaseForDoctor, closeDatabaseImpl = closeDatabase, isDatabaseOpenImpl = isDatabaseOpen, getConfigPathImpl = getConfigPath, getUpdateCheckImpl = getUpdateCheck, getCurrentInstallChannelImpl = getCurrentInstallChannel, installedPluginsPathImpl, marketplaceHeadShaImpl = defaultMarketplaceHeadSha, pluginCacheDiscoveryImpl, getInstallChannelSupportImpl = getInstallChannelSupport, existsSyncImpl = fs45.existsSync, readFileSyncImpl = fs45.readFileSync, statSyncImpl = fs45.statSync, fetchImpl = fetch, nativeBindingProbeImpl, resolveShellMemeshImpl = defaultResolveShellMemesh, probeMessageCapability = process.env.MEMESH_DOCTOR_PROBE_MESSAGE_CAPABILITY === "1", messageCapabilityProbeImpl = probeInstalledMessageCapability } = options;
+  const { packageRoot: packageRoot3, packageVersion: packageVersion2, probeHttp = false, httpBaseUrl = "http://127.0.0.1:3737", platform = process.platform, envImpl = process.env, openDatabaseImpl = openDatabaseForDoctor, closeDatabaseImpl = closeDatabase, isDatabaseOpenImpl = isDatabaseOpen, getConfigPathImpl = getConfigPath, getUpdateCheckImpl = getUpdateCheck, getCurrentInstallChannelImpl = getCurrentInstallChannel, installedPluginsPathImpl, marketplaceHeadShaImpl = defaultMarketplaceHeadSha, claudeReleaseFilesImpl = options.marketplaceHeadShaImpl ? () => null : localClaudeReleaseFiles, pluginCacheDiscoveryImpl, getInstallChannelSupportImpl = getInstallChannelSupport, existsSyncImpl = fs45.existsSync, readFileSyncImpl = fs45.readFileSync, statSyncImpl = fs45.statSync, fetchImpl = fetch, nativeBindingProbeImpl, resolveShellMemeshImpl = defaultResolveShellMemesh, probeMessageCapability = process.env.MEMESH_DOCTOR_PROBE_MESSAGE_CAPABILITY === "1", messageCapabilityProbeImpl = probeInstalledMessageCapability } = options;
   const wasDbOpenBeforeUs = isDatabaseOpenImpl();
   const safeCloseDatabaseImpl = wasDbOpenBeforeUs ? () => void 0 : closeDatabaseImpl;
   const checks = [];
@@ -69692,7 +69897,7 @@ async function runDoctor(options) {
   let claudePluginCacheDetected = pluginHost === "claude-code";
   const hosts = detectHostsHere(existsSyncImpl, memeshDir());
   const wiring = inspectHookWiring(existsSyncImpl, readFileSyncImpl, memeshDir(), hosts, install, installedPluginsPathImpl, pluginHost);
-  const pluginCache = inspectPluginCacheCurrency(install, pluginHost, packageRoot3, installedPluginsPathImpl, readFileSyncImpl, existsSyncImpl, marketplaceHeadShaImpl);
+  const pluginCache = inspectPluginCacheCurrency(install, pluginHost, packageRoot3, installedPluginsPathImpl, readFileSyncImpl, existsSyncImpl, marketplaceHeadShaImpl, claudeReleaseFilesImpl);
   if (pluginCache)
     checks.push(pluginCache);
   if (install === "npm-global") {
@@ -69701,7 +69906,7 @@ async function runDoctor(options) {
     for (const discovered of discoveredPluginCaches) {
       if (discovered.host === "claude-code")
         claudePluginCacheDetected = true;
-      const check2 = discovered.unverifiableReason ? pluginCacheUnverifiable(discovered.host, discovered.unverifiableReason) : inspectPluginCacheCurrency("plugin-marketplace", discovered.host, discovered.packageRoot, discovered.installedPluginsPath, readFileSyncImpl, existsSyncImpl, marketplaceHeadShaImpl);
+      const check2 = discovered.unverifiableReason ? pluginCacheUnverifiable(discovered.host, discovered.unverifiableReason) : inspectPluginCacheCurrency("plugin-marketplace", discovered.host, discovered.packageRoot, discovered.installedPluginsPath, readFileSyncImpl, existsSyncImpl, marketplaceHeadShaImpl, claudeReleaseFilesImpl);
       if (check2) {
         const hostName = discovered.host;
         const index = (discoveredCounts.get(discovered.host) ?? 0) + 1;
@@ -69787,6 +69992,7 @@ var init_doctor = __esm({
     init_file_mode();
     init_safe_write();
     init_database_diagnosis();
+    init_doctor_fixes();
     init_sentence();
     init_lifecycle();
     init_citation_rule();
@@ -70125,6 +70331,10 @@ function payloadTooLargeHandler(err, _req, res, next) {
     hint: "Split large exports/imports into smaller batches, or stream them via the CLI (`memesh export` / `memesh import`) which reads/writes files directly and is not subject to the per-request 1MB cap."
   });
 }
+function dashboardDoctorReport(result) {
+  const checks = result.checks.map((check2) => check2.fixId === "plugin-cache-refresh" && !currentPluginCacheHost(packageRoot, packageVersion, check2) ? { ...check2, fixId: void 0 } : check2);
+  return { ...result, checks };
+}
 function requireJsonBody(req, res) {
   if (req.body !== void 0)
     return true;
@@ -70379,7 +70589,7 @@ var init_server = __esm({
         packageRoot,
         packageVersion
       });
-      return JSON.parse(redactUserPaths(JSON.stringify(redactTextValues(result))));
+      return JSON.parse(redactUserPaths(JSON.stringify(redactTextValues(dashboardDoctorReport(result)))));
     }));
     DoctorFixBody = external_exports.object({ id: external_exports.string().min(1).max(100) }).strict();
     app.post("/v1/doctor/fix", (req, res) => handlePost(DoctorFixBody, req, res, async ({ id }) => {
@@ -70395,9 +70605,14 @@ var init_server = __esm({
           case "config-retired-settings":
             action2 = removeRetiredConfigKeys();
             break;
-          case "plugin-cache-refresh":
-            action2 = refreshPluginCache(packageRoot, pluginHostFromDoctorCheck(check2));
+          case "plugin-cache-refresh": {
+            const host = currentPluginCacheHost(packageRoot, packageVersion, check2);
+            if (!host) {
+              throw new HttpError(400, "operation.failed", "Run `memesh doctor` from the command line for this cache repair.");
+            }
+            action2 = startPluginCacheReinstall(packageRoot, host);
             break;
+          }
           default:
             throw new HttpError(400, "operation.failed", "This diagnostic must be repaired from the command line.");
         }
@@ -70414,7 +70629,7 @@ var init_server = __esm({
       return {
         action: safe(action2),
         before: safe({ status: before.status, checks: [check2] }),
-        after: safe(after),
+        after: safe(dashboardDoctorReport(after)),
         restartRequired: check2.fixId === "plugin-cache-refresh"
       };
     }, { errorStatus: 500, errorCode: "server.internal" }));
@@ -72000,7 +72215,7 @@ var {
 // dist/transports/cli/cli.js
 init_db();
 init_sqlite();
-import { createHash as createHash21 } from "crypto";
+import { createHash as createHash22 } from "crypto";
 import fs49 from "fs";
 import path49 from "path";
 import { fileURLToPath as fileURLToPath6 } from "url";
@@ -73175,12 +73390,12 @@ init_schemas3();
 init_memory_mutation();
 import fs20 from "fs";
 import path19 from "path";
-import { createHash as createHash9 } from "crypto";
+import { createHash as createHash10 } from "crypto";
 
 // dist/core/note-dirs.js
-import { createHash as createHash8 } from "crypto";
+import { createHash as createHash9 } from "crypto";
 function noteDirId(realDir) {
-  return createHash8("sha256").update(realDir).digest("hex").slice(0, 16);
+  return createHash9("sha256").update(realDir).digest("hex").slice(0, 16);
 }
 
 // dist/core/note-ingest.js
@@ -73490,7 +73705,7 @@ function ingestNoteDirectory(opts) {
       name,
       stat: stat2,
       unchanged: false,
-      contentHash: createHash9("sha256").update(raw).digest("hex"),
+      contentHash: createHash10("sha256").update(raw).digest("hex"),
       type,
       title: truncateTitle(cleanDescription || observations[0]),
       observations
@@ -73798,7 +74013,7 @@ function captureChatTurn(input2) {
 init_db();
 init_operations();
 init_paths();
-import { createHash as createHash11 } from "crypto";
+import { createHash as createHash12 } from "crypto";
 var DELEGATION_TYPE = "delegation";
 var DELEGATION_VERDICTS = ["unreviewed", "accepted", "rejected"];
 var ENVELOPE_MAX_BYTES = 4 * 1024 * 1024;
@@ -73883,8 +74098,8 @@ function recordDelegation(input2) {
   const summary = summarizeEnvelope(parsed);
   const verdict = input2.verdict ?? "unreviewed";
   const trust = trustFor(verdict);
-  const envelopeSha256 = createHash11("sha256").update(input2.envelopeText).digest("hex");
-  const identityHash = createHash11("sha256").update(source).update("\0").update(envelopeSha256).digest("hex");
+  const envelopeSha256 = createHash12("sha256").update(input2.envelopeText).digest("hex");
+  const identityHash = createHash12("sha256").update(source).update("\0").update(envelopeSha256).digest("hex");
   const name = `delegation-${input2.promptSha256.slice(0, 12)}-${identityHash.slice(0, 8)}`;
   const existing = getDatabase().prepare("SELECT metadata FROM entities WHERE name = ?").get(name);
   if (existing) {
@@ -74253,6 +74468,7 @@ init_file_mode();
 
 // dist/network/command.js
 init_paths();
+import { spawn as spawn7 } from "node:child_process";
 import path40 from "node:path";
 import { fileURLToPath as fileURLToPath3 } from "node:url";
 
@@ -74287,7 +74503,7 @@ function reportedPid(status) {
 
 // dist/network/control-socket.js
 init_types2();
-import { createHash as createHash13, randomBytes as randomBytes5, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
+import { createHash as createHash14, randomBytes as randomBytes5, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
 import fs36 from "node:fs";
 import net2 from "node:net";
 import path36 from "node:path";
@@ -74381,7 +74597,7 @@ var PROBE_DEADLINE_MS = 4e3;
 var REPLY_MAX_BYTES = 8 * 1024;
 function controlPath(dataDir) {
   if (process.platform === "win32") {
-    return `\\\\.\\pipe\\memesh-bridge-${createHash13("sha256").update(dataDir).digest("hex").slice(0, 32)}`;
+    return `\\\\.\\pipe\\memesh-bridge-${createHash14("sha256").update(dataDir).digest("hex").slice(0, 32)}`;
   }
   return path36.join(networkDir(dataDir), "bridge.sock");
 }
@@ -74625,7 +74841,7 @@ async function stopBridge(ctx) {
 
 // dist/network/invites.js
 init_identity();
-import { createHash as createHash14, randomBytes as randomBytes6 } from "node:crypto";
+import { createHash as createHash15, randomBytes as randomBytes6 } from "node:crypto";
 
 // dist/network/relay-url.js
 var LOOPBACK_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])$/;
@@ -74658,7 +74874,7 @@ var ADDRESS = /^(?:\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-zA-Z:.%]+\]):\d{1,5}$/;
 var DEFAULT_INVITE_TTL_HOURS = 24;
 var MAX_INVITE_TTL_HOURS = 24 * 30;
 function hashToken(token) {
-  return createHash14("sha256").update(token).digest("hex");
+  return createHash15("sha256").update(token).digest("hex");
 }
 function createInvite(db2, ttlMs, now) {
   const token = randomBytes6(TOKEN_BYTES).toString("base64url");
@@ -74906,8 +75122,8 @@ function refusalMessage(code) {
 init_roster();
 
 // dist/network/runtime.js
-import { spawnSync as spawnSync4 } from "node:child_process";
-import { createHash as createHash15 } from "node:crypto";
+import { spawnSync as spawnSync5 } from "node:child_process";
+import { createHash as createHash16 } from "node:crypto";
 import fs39 from "node:fs";
 import path38 from "node:path";
 init_identity();
@@ -74969,7 +75185,7 @@ function explainInstallFailure(spawnError, output2) {
   return `Could not install the networking component: ${reason}. ${SINGLE_MACHINE_NOTE}`;
 }
 function checkRuntime(ctx, timeoutMs = CHECK_TIMEOUT_MS) {
-  const result = spawnSync4(process.execPath, [ctx.bridgeEntry, "check"], {
+  const result = spawnSync5(process.execPath, [ctx.bridgeEntry, "check"], {
     env: childEnv(ctx),
     encoding: "utf8",
     timeout: timeoutMs
@@ -74994,7 +75210,7 @@ function runNpmCi(ctx, directory) {
   if (npm === null) {
     throw new NetworkError("runtime_install_failed", explainInstallFailure(Object.assign(new Error("npm not found"), { code: "ENOENT" }), ""));
   }
-  const result = spawnSync4(npm.command, npm.args, options);
+  const result = spawnSync5(npm.command, npm.args, options);
   if (result.status === 0 && !result.error)
     return;
   throw new NetworkError("runtime_install_failed", explainInstallFailure(result.error, `${result.stderr ?? ""}
@@ -75111,7 +75327,7 @@ function ensureRuntime(ctx, options = {}) {
   throw failed;
 }
 function installOrReuse(ctx, lockText, packageText, directory, options) {
-  const wanted = createHash15("sha256").update(lockText).digest("hex");
+  const wanted = createHash16("sha256").update(lockText).digest("hex");
   const marker = path38.join(directory, MARKER);
   if (!options.force && fs39.existsSync(marker) && fs39.readFileSync(marker, "utf8").trim() === wanted) {
     try {
@@ -75525,6 +75741,144 @@ async function getNetworkStatus(ctx) {
   };
 }
 
+// dist/network/pairing.js
+init_roster();
+init_types2();
+var PAIR_PROTOCOL = "memesh-network-pair/1";
+var MAX_REQUEST_BYTES = 20 * 1024;
+var PairTransportUncertainError = class extends Error {
+  constructor() {
+    super("The preconfigured SSH target did not complete the pairing request. Check its host key, MeMesh installation and network status.");
+    this.name = "PairTransportUncertainError";
+  }
+};
+var operations = { createLink, joinNetwork, bridgeUp, getNetworkStatus };
+function publicStatus(status) {
+  if (!status.joined)
+    return { joined: false };
+  return {
+    joined: true,
+    network_id: status.network_id,
+    machine_id: status.machine_id,
+    machine_name: status.machine_name,
+    person: status.person,
+    role: status.role,
+    members: status.members.map(({ machine_id, name, person }) => ({ machine_id, name, person })),
+    bridge: { running: status.bridge.running, unresponsive: status.bridge.unresponsive }
+  };
+}
+function exactKeys(value, keys2) {
+  return Object.keys(value).length === keys2.length && keys2.every((key) => Object.hasOwn(value, key));
+}
+function parseRequest(input2) {
+  if (Buffer.byteLength(input2, "utf8") > MAX_REQUEST_BYTES)
+    throw new NetworkError("bad_request", "Pair request is too large.");
+  let raw;
+  try {
+    raw = JSON.parse(input2);
+  } catch {
+    throw new NetworkError("bad_request", "Pair request is not valid JSON.");
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    throw new NetworkError("bad_request", "Pair request has an invalid shape.");
+  const value = raw;
+  if (value.v !== 1 || typeof value.op !== "string")
+    throw new NetworkError("bad_request", "Pair request has an unsupported version.");
+  if (value.op === "preflight" && exactKeys(value, ["v", "op"]))
+    return { v: 1, op: "preflight" };
+  if (value.op === "join" && (exactKeys(value, ["v", "op", "link", "name", "person"]) || exactKeys(value, ["v", "op", "link", "name", "person", "relay"])) && typeof value.link === "string" && typeof value.name === "string" && typeof value.person === "string" && (value.relay === void 0 || typeof value.relay === "string")) {
+    return { v: 1, op: "join", link: value.link, name: value.name, person: value.person, ...typeof value.relay === "string" ? { relay: value.relay } : {} };
+  }
+  throw new NetworkError("bad_request", "Pair request has an invalid shape.");
+}
+async function acceptPairRequest(ctx, input2, ops = operations) {
+  try {
+    const request2 = parseRequest(input2);
+    if (request2.op === "preflight")
+      return { v: 1, ok: true, protocol: PAIR_PROTOCOL, status: publicStatus(await ops.getNetworkStatus(ctx)) };
+    assertValidName("machine name", request2.name);
+    assertValidName("person", request2.person);
+    const before = await ops.getNetworkStatus(ctx);
+    if (before.joined)
+      return { v: 1, ok: false, protocol: PAIR_PROTOCOL, code: "already_joined", message: "The target already belongs to a network; it was not changed." };
+    await ops.joinNetwork(ctx, request2);
+    await ops.bridgeUp(ctx);
+    return { v: 1, ok: true, protocol: PAIR_PROTOCOL, status: publicStatus(await ops.getNetworkStatus(ctx)) };
+  } catch (error62) {
+    const known = error62 instanceof NetworkError;
+    return { v: 1, ok: false, protocol: PAIR_PROTOCOL, code: known ? error62.code : "internal", message: known ? error62.message : "The target could not complete pairing." };
+  }
+}
+function requiresOwner(status) {
+  if (!status.joined)
+    throw new NetworkError("not_joined", "This machine is not in a network. Run `memesh network create` before pairing another machine.");
+  if (status.role !== "owner")
+    throw new NetworkError("not_owner", "Only the network owner can pair another machine.");
+  return status;
+}
+function validPreflight(reply) {
+  if (reply.protocol !== PAIR_PROTOCOL)
+    throw new NetworkError("bad_request", "The SSH target does not support MeMesh network pairing. Install the same supported MeMesh version there.");
+  if (!reply.ok) {
+    if (reply.code === "already_joined")
+      throw new NetworkError("already_joined", "The SSH target already belongs to a network; it was not changed.");
+    throw new NetworkError("bad_request", "The SSH target rejected the pairing request; it was not changed.");
+  }
+  return reply.status;
+}
+function memberMatches(status, networkId, name, person) {
+  return status.joined && status.network_id === networkId && status.machine_name === name && status.person === person && status.members.some((member) => member.machine_id === status.machine_id && member.name === name && member.person === person);
+}
+function requireConfirmedPair(owner, target, name, person) {
+  if (!memberMatches(target, owner.network_id, name, person) || !target.joined)
+    throw new NetworkError("bad_request", "Pairing could not be confirmed from the target status.");
+  if (!owner.members.some((member) => member.machine_id === target.machine_id && member.name === name && member.person === person)) {
+    throw new NetworkError("bad_request", "Pairing could not be confirmed from the owner roster.");
+  }
+  if (!target.bridge.running || target.bridge.unresponsive) {
+    throw new NetworkError("bridge_failed", "Membership is recorded, but the SSH target bridge is not confirmed running. No new invite was created; check that target with `memesh network status`.");
+  }
+}
+async function pairNetwork(ctx, transport, options, ops = operations) {
+  assertValidName("machine name", options.name);
+  assertValidName("person", options.person);
+  const owner = requiresOwner(await ops.getNetworkStatus(ctx));
+  const targetBefore = validPreflight(await transport.request(JSON.stringify({ v: 1, op: "preflight" })));
+  if (targetBefore.joined) {
+    if (targetBefore.network_id !== owner.network_id)
+      throw new NetworkError("already_joined", "The SSH target belongs to a different network; it was not changed.");
+    requireConfirmedPair(owner, targetBefore, options.name, options.person);
+    return { networkId: owner.network_id, machineId: targetBefore.machine_id, recovered: false };
+  }
+  const invite = await ops.createLink(ctx, { ttlHours: options.ttlHours, includeAddresses: owner.relay === RELAY_OFF });
+  const join = JSON.stringify({ v: 1, op: "join", link: invite.link, name: options.name, person: options.person, ...options.relay ? { relay: options.relay } : {} });
+  let recovered = false;
+  try {
+    const reply = await transport.request(join);
+    const target = validPreflight(reply);
+    if (!memberMatches(target, owner.network_id, options.name, options.person))
+      throw new NetworkError("bad_request", "The SSH target reported a pairing result for a different machine or network.");
+  } catch (firstError) {
+    const observed = validPreflight(await transport.request(JSON.stringify({ v: 1, op: "preflight" })));
+    if (memberMatches(observed, owner.network_id, options.name, options.person))
+      recovered = true;
+    else if (observed.joined)
+      throw new NetworkError("already_joined", "The SSH target belongs to a different network after pairing; it was not changed again.");
+    else if (firstError instanceof PairTransportUncertainError) {
+      const retry = validPreflight(await transport.request(join));
+      if (!memberMatches(retry, owner.network_id, options.name, options.person))
+        throw firstError;
+      recovered = true;
+    } else
+      throw firstError;
+  }
+  const ownerAfter = requiresOwner(await ops.getNetworkStatus(ctx));
+  const targetAfter = validPreflight(await transport.request(JSON.stringify({ v: 1, op: "preflight" })));
+  requireConfirmedPair(ownerAfter, targetAfter, options.name, options.person);
+  await ops.bridgeUp(ctx);
+  return { networkId: ownerAfter.network_id, machineId: targetAfter.machine_id, recovered };
+}
+
 // dist/network/command.js
 init_types2();
 function contextFrom(networkDistDir) {
@@ -75585,6 +75939,117 @@ var progress = (message) => {
   process.stderr.write(`${message}
 `);
 };
+var SSH_ALIAS = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+var PAIR_STDIN_MAX_BYTES = 20 * 1024;
+var PAIR_STDOUT_MAX_BYTES = 64 * 1024;
+var PAIR_DEADLINE_MS = 12e4;
+var PAIR_REMOTE_COMMAND = 'PATH="$HOME/.npm-global/bin:$HOME/.local/bin:$PATH" exec memesh network pair --accept';
+function readPairStdin(stdin = process.stdin) {
+  return new Promise((resolve2, reject) => {
+    const chunks = [];
+    let bytes = 0;
+    stdin.on("data", (chunk) => {
+      const data = Buffer.from(chunk);
+      bytes += data.length;
+      if (bytes > PAIR_STDIN_MAX_BYTES) {
+        stdin.pause();
+        reject(new NetworkError("bad_request", "Pair request is too large."));
+      } else
+        chunks.push(data);
+    });
+    stdin.once("error", () => reject(new NetworkError("bad_request", "Pair request could not be read.")));
+    stdin.once("end", () => resolve2(Buffer.concat(chunks).toString("utf8")));
+    stdin.resume();
+  });
+}
+function parsePairResponse(text2) {
+  let raw;
+  try {
+    raw = JSON.parse(text2);
+  } catch {
+    throw new NetworkError("bad_request", "The SSH target did not return a valid pairing response.");
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    throw new NetworkError("bad_request", "The SSH target did not return a valid pairing response.");
+  const value = raw;
+  if (value.v !== 1 || value.protocol !== PAIR_PROTOCOL || typeof value.ok !== "boolean")
+    throw new NetworkError("bad_request", "The SSH target does not support MeMesh network pairing.");
+  if (value.ok === false && typeof value.code === "string" && typeof value.message === "string")
+    return value;
+  if (value.ok === true && validPairStatus(value.status))
+    return value;
+  throw new NetworkError("bad_request", "The SSH target did not return a valid pairing response.");
+}
+function validPairStatus(status) {
+  if (!status || typeof status !== "object" || Array.isArray(status))
+    return false;
+  const value = status;
+  if (value.joined === false)
+    return Object.keys(value).length === 1;
+  return value.joined === true && typeof value.network_id === "string" && typeof value.machine_id === "string" && typeof value.machine_name === "string" && typeof value.person === "string" && (value.role === "owner" || value.role === "member") && Array.isArray(value.members) && value.members.every((member) => member && typeof member === "object" && !Array.isArray(member) && typeof member.machine_id === "string" && typeof member.name === "string" && typeof member.person === "string") && value.bridge !== null && typeof value.bridge === "object" && !Array.isArray(value.bridge) && typeof value.bridge.running === "boolean" && typeof value.bridge.unresponsive === "boolean";
+}
+function sshPairTransport(alias) {
+  if (!SSH_ALIAS.test(alias))
+    throw new NetworkError("invalid_option", "--ssh must be the name of a preconfigured SSH alias.");
+  return {
+    request(input2) {
+      return new Promise((resolve2, reject) => {
+        const child = spawn7("ssh", [
+          "-o",
+          "BatchMode=yes",
+          "-o",
+          "NumberOfPasswordPrompts=0",
+          "-o",
+          "KbdInteractiveAuthentication=no",
+          "-o",
+          "PasswordAuthentication=no",
+          "-o",
+          "StrictHostKeyChecking=yes",
+          "-o",
+          "ForwardAgent=no",
+          "-o",
+          "ClearAllForwardings=yes",
+          "-o",
+          "RequestTTY=no",
+          "-o",
+          "PermitLocalCommand=no",
+          "--",
+          alias,
+          PAIR_REMOTE_COMMAND
+        ], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+        let output2 = "";
+        let exceeded = false;
+        const timer = setTimeout(() => {
+          child.kill("SIGKILL");
+        }, PAIR_DEADLINE_MS);
+        child.stdout.setEncoding("utf8").on("data", (chunk) => {
+          if (output2.length + chunk.length > PAIR_STDOUT_MAX_BYTES)
+            exceeded = true;
+          else
+            output2 += chunk;
+        });
+        child.once("error", () => {
+          clearTimeout(timer);
+          reject(new NetworkError("owner_unreachable", "Could not start SSH for the preconfigured target. Nothing was changed on this machine."));
+        });
+        child.once("close", (code) => {
+          clearTimeout(timer);
+          if (exceeded)
+            return reject(new NetworkError("bad_request", "The SSH target returned too much pairing data."));
+          if (code !== 0)
+            return reject(new PairTransportUncertainError());
+          try {
+            resolve2(parsePairResponse(output2));
+          } catch (error62) {
+            reject(error62);
+          }
+        });
+        child.stdin.on("error", () => void 0);
+        child.stdin.end(input2);
+      });
+    }
+  };
+}
 function action(run) {
   return async (...args) => {
     try {
@@ -75655,6 +76120,22 @@ function registerNetworkCommand(program3, networkDistDir) {
       progress("This machine could not reach its relay; the join went directly. Until the relay answers, it can only be reached directly.");
     console.log("Next: memesh network up");
   }));
+  network.command("pair").description("Owner: pair one machine through a preconfigured SSH alias").option("--ssh <alias>", "A preconfigured SSH alias for the other machine").option("--name <machine>", "The other machine name").option("--person <person>", "The other machine owner").addOption(relayOption).option("--ttl-hours <hours>", "Hours until the internal single-use invite expires", String(DEFAULT_INVITE_TTL_HOURS)).addOption(new Option("--accept", "Internal SSH endpoint").hideHelp()).action(action(async (opts) => {
+    if (opts.accept) {
+      const reply = await acceptPairRequest(context(), await readPairStdin());
+      process.stdout.write(JSON.stringify(reply));
+      return;
+    }
+    if (!opts.ssh || !opts.name || !opts.person)
+      throw new NetworkError("invalid_option", "Pairing needs --ssh, --name and --person.");
+    const result = await pairNetwork(context(), sshPairTransport(opts.ssh), {
+      name: opts.name,
+      person: opts.person,
+      relay: opts.relay,
+      ttlHours: Number(opts.ttlHours)
+    });
+    console.log(`Paired ${opts.person}@${opts.name} (${result.machineId.slice(0, 12)}...) with network ${result.networkId}.${result.recovered ? " The original invite was recovered after its reply was lost." : ""}`);
+  }));
   network.command("status").description("Show this machine, the member list and the bridge").option("--json", "Print JSON").action(action(async (opts) => {
     const status = await getNetworkStatus(context());
     if (opts.json)
@@ -75689,7 +76170,7 @@ function registerNetworkCommand(program3, networkDistDir) {
 // dist/network/auto-start.js
 import fs41 from "node:fs";
 import path41 from "node:path";
-import { spawn as spawn7 } from "node:child_process";
+import { spawn as spawn8 } from "node:child_process";
 init_public_network_context();
 init_types2();
 async function bootstrapNetworkBridge(ctx, cliEntry) {
@@ -75722,7 +76203,7 @@ async function bootstrapNetworkBridge(ctx, cliEntry) {
     const stat2 = fs41.fstatSync(fd);
     if (!stat2.isFile() || stat2.nlink !== 1 || process.platform !== "win32" && (stat2.uid !== process.getuid?.() || (stat2.mode & 63) !== 0))
       throw new Error("Unsafe network log");
-    const child = spawn7(process.execPath, [cliEntry, "network", "up"], { env: childEnv(ctx), detached: true, windowsHide: true, stdio: ["ignore", fd, fd] });
+    const child = spawn8(process.execPath, [cliEntry, "network", "up"], { env: childEnv(ctx), detached: true, windowsHide: true, stdio: ["ignore", fd, fd] });
     await new Promise((resolve2, reject) => {
       child.once("spawn", resolve2);
       child.once("error", reject);
@@ -76523,7 +77004,20 @@ async function runConversationMessageAction(input2, context = {}, json2 = true) 
     process.exitCode = 1;
   }
 }
-conversationMessageCmd.command("discover").description("Discover local registered conversations").action(() => runConversationMessageAction({ action: "discover" }, { session: hostSessionFromEnv() }));
+conversationMessageCmd.command("discover").description("Discover registered conversations").option("--diagnose [address]", "Show session, membership and bridge observations, optionally for one address").action(async (opts) => {
+  const session2 = hostSessionFromEnv();
+  if (!opts.diagnose) {
+    await runConversationMessageAction({ action: "discover" }, { session: session2 });
+    return;
+  }
+  const recipient = typeof opts.diagnose === "string" ? opts.diagnose : void 0;
+  try {
+    console.log(JSON.stringify(await diagnoseConversationDiscovery(session2, recipient, () => getNetworkStatus(cliNetworkContext()))));
+  } catch (error62) {
+    console.error("Error: " + cliErrorText(error62));
+    process.exitCode = 1;
+  }
+});
 conversationMessageCmd.command("send").description("Send one conversation message; body is read from stdin, never argv").requiredOption("--recipient <id>", "Registered recipient conversation ID").requiredOption("--kind <kind>", "task | question | review_request | result").requiredOption("--payload-stdin", "Read message body from stdin, never argv").option("--reply-to <message-id>", "Message ID this replies to").action(async (opts) => {
   try {
     await runConversationMessageAction({
@@ -76649,7 +77143,7 @@ program2.command("why").description("Explain a file: commits memesh remembers to
   });
 });
 program2.command("setup").description("Detect Claude Code / Codex / Gemini on this machine, wire memesh into each, and verify").option("--check", "Only report wiring status per host; change nothing. Exit 1 if a present host is unwired, if no host is found, or if nothing could be confirmed wired; exit 0 when everything that can be checked is wired (a host that could not be checked is named, with how to check it)").option("--yes", "Apply every wiring action without asking").option("--no-journey", "Do not run the install journey afterwards (same as MEMESH_SKIP_POST_INSTALL_JOURNEY=1)").action(async (opts) => {
-  const { spawnSync: spawnSync5, execFileSync: execFileSync9 } = await import("child_process");
+  const { spawnSync: spawnSync6, execFileSync: execFileSync9 } = await import("child_process");
   const runSeam = (cmd, args) => {
     try {
       let target = cmd;
@@ -76661,7 +77155,7 @@ program2.command("setup").description("Detect Claude Code / Codex / Gemini on th
           useShell = /\.(cmd|bat)$/i.test(resolved);
         }
       }
-      const r = spawnSync5(target, args, { encoding: "utf8", shell: useShell });
+      const r = spawnSync6(target, args, { encoding: "utf8", shell: useShell });
       return { status: r.status, stderr: r.stderr ?? "" };
     } catch (err) {
       return { status: null, stderr: err instanceof Error ? err.message : String(err) };
@@ -77041,7 +77535,7 @@ function resolveUpgradePluginScript(packageRootPath, pluginCacheRoot, pluginRegi
   return { script, newest };
 }
 program2.command("upgrade-plugin").description("Repair the Claude Code plugin install: puts back the commit it recorded (use `memesh update` to move to a newer release)").action(async () => {
-  const { spawnSync: spawnSync5 } = await import("child_process");
+  const { spawnSync: spawnSync6 } = await import("child_process");
   const configRoot = pluginHostConfigRoot("claude-code");
   const cacheRoot = path49.join(configRoot, "plugins", "cache", "pcircle-memesh", "memesh");
   const registryPath = path49.join(configRoot, "plugins", "installed_plugins.json");
@@ -77071,7 +77565,7 @@ program2.command("upgrade-plugin").description("Repair the Claude Code plugin in
       console.error(installHints[tool]);
     process.exit(1);
   }
-  const run = spawnSync5("bash", [script], {
+  const run = spawnSync6("bash", [script], {
     stdio: "inherit",
     env: { ...process.env, CLAUDE_CONFIG_DIR: configRoot }
   });
@@ -77344,7 +77838,7 @@ Nothing written. Re-run with --apply to commit (the DB is backed up first).`);
     readOnlyDb.close();
   }
 });
-program2.command("doctor").description("Verify local install health and show actionable fixes").option("--json", "Output machine-readable diagnostics as JSON").option("--probe-http", "Also probe the local HTTP server health endpoint").option("--url <url>", "Base URL for --probe-http", "http://127.0.0.1:3737").option("--fix", "Apply the whitelisted fixes doctor prescribes (asks per fix; --yes skips asking)").option("--yes", "With --fix: apply without asking").option("--journey", "Instead of the health report, run the install journey once (store, search, send, read back) in a throwaway folder; exit 1 if any step fails. Never opens your memory database. It reads the saved journey result (post-install-journey.json in ~/.memesh) and replaces it only if it is already there and valid.").action(async (opts) => {
+program2.command("doctor").description("Verify local install health and show actionable fixes").option("--json", "Output machine-readable diagnostics as JSON").option("--probe-http", "Also probe the local HTTP server health endpoint").option("--url <url>", "Base URL for --probe-http", "http://127.0.0.1:3737").option("--fix [check-id]", "Apply prescribed fixes, optionally for one check (asks per fix; --yes skips asking)").option("--yes", "With --fix: apply without asking").option("--journey", "Instead of the health report, run the install journey once (store, search, send, read back) in a throwaway folder; exit 1 if any step fails. Never opens your memory database. It reads the saved journey result (post-install-journey.json in ~/.memesh) and replaces it only if it is already there and valid.").action(async (opts) => {
   if (opts.journey) {
     const clash = [opts.fix && "--fix", opts.yes && "--yes", opts.probeHttp && "--probe-http"].filter(Boolean);
     if (clash.length > 0) {
@@ -77384,14 +77878,28 @@ program2.command("doctor").description("Verify local install health and show act
         const fixed = removeRetiredConfigKeys();
         return fixed.changed ? `removed ${fixed.removed.join(", ")} (backup: ${fixed.backupPath})` : "no retired settings found";
       },
-      "plugin-cache-refresh": (check2) => refreshPluginCache(packageRoot2, pluginHostFromDoctorCheck(check2)).output || "plugin cache refreshed"
+      "plugin-cache-refresh": (check2) => {
+        if (check2.id === "plugin-cache") {
+          const host = currentPluginCacheHost(packageRoot2, pkg.version, check2);
+          if (!host)
+            throw new Error("Run the verified reinstall from the installed plugin that owns this cache.");
+          return startPluginCacheReinstall(packageRoot2, host).output;
+        }
+        return refreshPluginCache(packageRoot2, pluginHostFromDoctorCheck(check2)).output;
+      }
     };
     const noHost = result.checks.find((c) => c.code === "hook-wiring.no-host");
     if (noHost)
       console.log(`Skipped: hook wiring. ${noHost.summary} ${noHost.fix ?? ""}`.trim());
-    const fixable = result.checks.filter((c) => c.fixId && (c.status === "warn" || c.status === "fail"));
+    const checkId = typeof opts.fix === "string" ? opts.fix : void 0;
+    const fixable = result.checks.filter((c) => c.fixId && (c.status === "warn" || c.status === "fail") && (!checkId || c.id === checkId));
     if (fixable.length === 0) {
-      console.log("Nothing on the --fix whitelist to apply.");
+      if (checkId && !result.checks.some((check2) => check2.id === checkId)) {
+        console.error("No doctor check has the requested ID. Run memesh doctor --json to see the available checks.");
+        fixFailed = true;
+      } else {
+        console.log("Nothing on the --fix whitelist to apply.");
+      }
     } else {
       if (!opts.yes && !process.stdin.isTTY) {
         console.error("Not a terminal and --yes not given \u2014 nothing was changed. Re-run with: memesh doctor --fix --yes");
@@ -77740,10 +78248,10 @@ _Diagnostics unavailable: doctor probe failed._`;
   if (opts.diagnostics !== false) {
     console.log("Re-run with --no-diagnostics to leave out the install ID and the doctor report.");
   }
-  const { spawn: spawn8 } = await import("child_process");
+  const { spawn: spawn9 } = await import("child_process");
   const { command, args } = feedbackBrowserOpenCommand(process.platform, url2);
   try {
-    const child = spawn8(command, args, { stdio: "ignore", detached: true });
+    const child = spawn9(command, args, { stdio: "ignore", detached: true });
     const opened = await new Promise((resolve2) => {
       child.once("spawn", () => resolve2(true));
       child.once("error", () => resolve2(false));
@@ -77819,15 +78327,18 @@ async function hermesProject() {
   }
   return { project: resolution.project, cwd };
 }
-function bootstrapHermesNetworkBridge() {
+function cliNetworkContext() {
   const assetsDir = fileURLToPath6(new URL("../../network/", import.meta.url));
-  const cliEntry = process.argv[1] ?? fileURLToPath6(import.meta.url);
-  void bootstrapNetworkBridge({
+  return {
     dataDir: path49.resolve(getMemeshDirFromDbPath()),
     dbPath: getDbPath(),
     bridgeEntry: path49.join(assetsDir, "bridge.js"),
     assetsDir
-  }, cliEntry).catch((error62) => {
+  };
+}
+function bootstrapHermesNetworkBridge() {
+  const cliEntry = process.argv[1] ?? fileURLToPath6(import.meta.url);
+  void bootstrapNetworkBridge(cliNetworkContext(), cliEntry).catch((error62) => {
     console.error(`MeMesh Hermes network bridge bootstrap failed: ${cliErrorText(error62)}`);
   });
 }
@@ -78019,7 +78530,7 @@ delegationCmd.command("record").description("Turn a worker JSON envelope into on
   }
   requireOneOf(opts.verdict, DELEGATION_VERDICTS, "--verdict");
   const envelopeText = readLocalFile("--envelope", opts.envelope, ENVELOPE_MAX_BYTES).toString("utf8");
-  const promptSha256 = createHash21("sha256").update(readLocalFile("--prompt-file", opts.promptFile, 64 * 1024 * 1024)).digest("hex");
+  const promptSha256 = createHash22("sha256").update(readLocalFile("--prompt-file", opts.promptFile, 64 * 1024 * 1024)).digest("hex");
   await withDatabase(() => {
     let result;
     try {

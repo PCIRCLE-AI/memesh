@@ -1,10 +1,12 @@
 import { Option } from 'commander';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getDbPath, getMemeshDirFromDbPath } from '../core/paths.js';
 import { stopBridge } from './bridge-control.js';
 import { DEFAULT_INVITE_TTL_HOURS } from './invites.js';
 import { bridgeUp, createLink, createNetwork, getNetworkStatus, joinNetwork, changeMembership } from './operations.js';
+import { PAIR_PROTOCOL, PairTransportUncertainError, acceptPairRequest, pairNetwork } from './pairing.js';
 import { NetworkError, errorMessage, safeForTerminal } from './types.js';
 function contextFrom(networkDistDir) {
     const assetsDir = fileURLToPath(networkDistDir);
@@ -61,6 +63,106 @@ export function promptForLink(stdin = process.stdin, stderr = process.stderr) {
     });
 }
 const progress = (message) => { process.stderr.write(`${message}\n`); };
+const SSH_ALIAS = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const PAIR_STDIN_MAX_BYTES = 20 * 1024;
+const PAIR_STDOUT_MAX_BYTES = 64 * 1024;
+const PAIR_DEADLINE_MS = 120_000;
+const PAIR_REMOTE_COMMAND = 'PATH="$HOME/.npm-global/bin:$HOME/.local/bin:$PATH" exec memesh network pair --accept';
+function readPairStdin(stdin = process.stdin) {
+    return new Promise((resolve, reject) => {
+        const chunks = [];
+        let bytes = 0;
+        stdin.on('data', (chunk) => {
+            const data = Buffer.from(chunk);
+            bytes += data.length;
+            if (bytes > PAIR_STDIN_MAX_BYTES) {
+                stdin.pause();
+                reject(new NetworkError('bad_request', 'Pair request is too large.'));
+            }
+            else
+                chunks.push(data);
+        });
+        stdin.once('error', () => reject(new NetworkError('bad_request', 'Pair request could not be read.')));
+        stdin.once('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+        stdin.resume();
+    });
+}
+function parsePairResponse(text) {
+    let raw;
+    try {
+        raw = JSON.parse(text);
+    }
+    catch {
+        throw new NetworkError('bad_request', 'The SSH target did not return a valid pairing response.');
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw))
+        throw new NetworkError('bad_request', 'The SSH target did not return a valid pairing response.');
+    const value = raw;
+    if (value.v !== 1 || value.protocol !== PAIR_PROTOCOL || typeof value.ok !== 'boolean')
+        throw new NetworkError('bad_request', 'The SSH target does not support MeMesh network pairing.');
+    if (value.ok === false && typeof value.code === 'string' && typeof value.message === 'string')
+        return value;
+    if (value.ok === true && validPairStatus(value.status))
+        return value;
+    throw new NetworkError('bad_request', 'The SSH target did not return a valid pairing response.');
+}
+function validPairStatus(status) {
+    if (!status || typeof status !== 'object' || Array.isArray(status))
+        return false;
+    const value = status;
+    if (value.joined === false)
+        return Object.keys(value).length === 1;
+    return value.joined === true && typeof value.network_id === 'string' && typeof value.machine_id === 'string'
+        && typeof value.machine_name === 'string' && typeof value.person === 'string' && (value.role === 'owner' || value.role === 'member')
+        && Array.isArray(value.members) && value.members.every(member => member && typeof member === 'object' && !Array.isArray(member)
+        && typeof member.machine_id === 'string' && typeof member.name === 'string'
+        && typeof member.person === 'string')
+        && value.bridge !== null && typeof value.bridge === 'object' && !Array.isArray(value.bridge)
+        && typeof value.bridge.running === 'boolean' && typeof value.bridge.unresponsive === 'boolean';
+}
+export function sshPairTransport(alias) {
+    if (!SSH_ALIAS.test(alias))
+        throw new NetworkError('invalid_option', '--ssh must be the name of a preconfigured SSH alias.');
+    return {
+        request(input) {
+            return new Promise((resolve, reject) => {
+                const child = spawn('ssh', [
+                    '-o', 'BatchMode=yes', '-o', 'NumberOfPasswordPrompts=0', '-o', 'KbdInteractiveAuthentication=no', '-o', 'PasswordAuthentication=no',
+                    '-o', 'StrictHostKeyChecking=yes', '-o', 'ForwardAgent=no', '-o', 'ClearAllForwardings=yes', '-o', 'RequestTTY=no', '-o', 'PermitLocalCommand=no',
+                    '--', alias, PAIR_REMOTE_COMMAND,
+                ], { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true });
+                let output = '';
+                let exceeded = false;
+                const timer = setTimeout(() => { child.kill('SIGKILL'); }, PAIR_DEADLINE_MS);
+                child.stdout.setEncoding('utf8').on('data', (chunk) => {
+                    if (output.length + chunk.length > PAIR_STDOUT_MAX_BYTES)
+                        exceeded = true;
+                    else
+                        output += chunk;
+                });
+                child.once('error', () => {
+                    clearTimeout(timer);
+                    reject(new NetworkError('owner_unreachable', 'Could not start SSH for the preconfigured target. Nothing was changed on this machine.'));
+                });
+                child.once('close', (code) => {
+                    clearTimeout(timer);
+                    if (exceeded)
+                        return reject(new NetworkError('bad_request', 'The SSH target returned too much pairing data.'));
+                    if (code !== 0)
+                        return reject(new PairTransportUncertainError());
+                    try {
+                        resolve(parsePairResponse(output));
+                    }
+                    catch (error) {
+                        reject(error);
+                    }
+                });
+                child.stdin.on('error', () => undefined);
+                child.stdin.end(input);
+            });
+        },
+    };
+}
 export function action(run) {
     return async (...args) => {
         try {
@@ -153,6 +255,28 @@ export function registerNetworkCommand(program, networkDistDir) {
         if (relayReached === false)
             progress('This machine could not reach its relay; the join went directly. Until the relay answers, it can only be reached directly.');
         console.log('Next: memesh network up');
+    }));
+    network
+        .command('pair')
+        .description('Owner: pair one machine through a preconfigured SSH alias')
+        .option('--ssh <alias>', 'A preconfigured SSH alias for the other machine')
+        .option('--name <machine>', 'The other machine name')
+        .option('--person <person>', 'The other machine owner')
+        .addOption(relayOption)
+        .option('--ttl-hours <hours>', 'Hours until the internal single-use invite expires', String(DEFAULT_INVITE_TTL_HOURS))
+        .addOption(new Option('--accept', 'Internal SSH endpoint').hideHelp())
+        .action(action(async (opts) => {
+        if (opts.accept) {
+            const reply = await acceptPairRequest(context(), await readPairStdin());
+            process.stdout.write(JSON.stringify(reply));
+            return;
+        }
+        if (!opts.ssh || !opts.name || !opts.person)
+            throw new NetworkError('invalid_option', 'Pairing needs --ssh, --name and --person.');
+        const result = await pairNetwork(context(), sshPairTransport(opts.ssh), {
+            name: opts.name, person: opts.person, relay: opts.relay, ttlHours: Number(opts.ttlHours),
+        });
+        console.log(`Paired ${opts.person}@${opts.name} (${result.machineId.slice(0, 12)}...) with network ${result.networkId}.${result.recovered ? ' The original invite was recovered after its reply was lost.' : ''}`);
     }));
     network
         .command('status')

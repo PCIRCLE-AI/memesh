@@ -51,6 +51,14 @@ const run = (args: string[]) =>
   spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: env() });
 
 describe('memesh doctor --fix', () => {
+  it('fails on an unknown check ID and leaves unrelated fixes alone', () => {
+    fs.mkdirSync(path.join(home, '.claude'));
+    const result = run(['doctor', '--fix', 'missing-check', '--yes']);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('No doctor check has the requested ID');
+    expect(fs.existsSync(path.join(home, '.claude', 'settings.json'))).toBe(false);
+  });
+
   it('refuses to change anything non-interactively without --yes', () => {
     fs.mkdirSync(path.join(home, '.claude')); // Claude Code is here, so there is a fix to refuse
     const r = run(['doctor', '--fix']);

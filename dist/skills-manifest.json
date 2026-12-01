@@ -8,7 +8,7 @@
     },
     {
       "path": ".claude-plugin/plugin.json",
-      "sha256": "15a1c1eac8b9d2be174235212bfa77e5ab024dccc47e307fe9e3ab0cb2ac4e77",
+      "sha256": "c118c64974a8b073a3c08d6b038e1dd9753b3e5e7635f8b0ba7c28febf84a8e6",
       "bytes": 587
     },
     {
@@ -18,7 +18,7 @@
     },
     {
       "path": ".codex-plugin/plugin.json",
-      "sha256": "1c87b5be8e548331b17ffbb164c01ba18bb764e4fb6ec2d49f85780dea122ccc",
+      "sha256": "31fa1ac7ff3f795410fa1d69dd6ac42589165ecf1db3e3991246e48db3b3fa1e",
       "bytes": 3456
     },
     {

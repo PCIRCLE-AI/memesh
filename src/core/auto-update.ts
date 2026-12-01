@@ -1001,7 +1001,29 @@ export function readRegistryTags(exec: Exec = defaultExec): DistTags | null {
   }
 }
 
-type Staged = { ok: true; tarball: string; integrity: string; gitCommit: string; cleanup: () => void };
+type Staged = { ok: true; tarball: string; integrity: string; gitCommit: string; packageRoot: string; cleanup: () => void };
+
+/**
+ * Verify one named release without replacing this process's own install.
+ *
+ * Doctor uses this before asking the Claude cache upgrader to restore a
+ * damaged cache.  Keeping the source/provenance work here means that repair
+ * cannot turn a registry version (or the marketplace's moving HEAD) into a
+ * release pin on its own.
+ */
+export function verifyReleaseForPluginRepair(
+  packageRoot: string,
+  version: string,
+): { ok: true; gitCommit: string; releaseRoot: string; cleanup: () => void } | { ok: false; reason: string } {
+  const staged = stageAndVerify(productionDeps(packageRoot, version), version);
+  if (!staged.ok) return { ok: false, reason: staged.code };
+  return {
+    ok: true,
+    gitCommit: staged.gitCommit,
+    releaseRoot: staged.packageRoot,
+    cleanup: staged.cleanup,
+  };
+}
 
 /** True when the tarball on disk is still exactly the file that was verified. */
 function unchanged(staged: Staged): boolean {
@@ -1104,7 +1126,7 @@ function stageAndVerify(deps: AutoUpdateDeps, target: string): Staged | { ok: fa
     lockIntegrity = JSON.parse(fs.readFileSync(path.join(stage, 'package-lock.json'), 'utf8')).packages?.[`node_modules/${PACKAGE_NAME}`]?.integrity;
   } catch { /* handled below */ }
   if (typeof lockIntegrity !== 'string' || lockIntegrity !== `sha512-${createHash('sha512').update(bytes).digest('base64')}`) return fail(AUTO_UPDATE_REASONS.tarballMismatch, 'integrity differs from the verified install');
-  return { ok: true, tarball, integrity: lockIntegrity, gitCommit: verdict.gitCommit, cleanup };
+  return { ok: true, tarball, integrity: lockIntegrity, gitCommit: verdict.gitCommit, packageRoot: unpacked, cleanup };
 }
 
 /**

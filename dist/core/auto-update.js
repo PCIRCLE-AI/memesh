@@ -873,6 +873,17 @@ export function readRegistryTags(exec = defaultExec) {
         return null;
     }
 }
+export function verifyReleaseForPluginRepair(packageRoot, version) {
+    const staged = stageAndVerify(productionDeps(packageRoot, version), version);
+    if (!staged.ok)
+        return { ok: false, reason: staged.code };
+    return {
+        ok: true,
+        gitCommit: staged.gitCommit,
+        releaseRoot: staged.packageRoot,
+        cleanup: staged.cleanup,
+    };
+}
 function unchanged(staged) {
     try {
         return sha512Integrity(staged.tarball) === staged.integrity;
@@ -1007,7 +1018,7 @@ function stageAndVerify(deps, target) {
     catch { }
     if (typeof lockIntegrity !== 'string' || lockIntegrity !== `sha512-${createHash('sha512').update(bytes).digest('base64')}`)
         return fail(AUTO_UPDATE_REASONS.tarballMismatch, 'integrity differs from the verified install');
-    return { ok: true, tarball, integrity: lockIntegrity, gitCommit: verdict.gitCommit, cleanup };
+    return { ok: true, tarball, integrity: lockIntegrity, gitCommit: verdict.gitCommit, packageRoot: unpacked, cleanup };
 }
 export function stripMultilineStrings(toml) {
     return toml.replace(/"""[\s\S]*?"""|'''[\s\S]*?'''/g, '""');

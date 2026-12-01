@@ -11,6 +11,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync, spawn, spawnSync } from 'child_process';
+import { createHash } from 'node:crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -317,6 +318,70 @@ describe('upgrade-plugin.sh: config-root preflight', () => {
     expect(r.stderr).toContain('Set CLAUDE_CONFIG_DIR');
     expect(r.stderr).not.toContain('/.claude/plugins');
     expect(r.stderr, 'a shell or Node stack frame reached the user').not.toMatch(/unbound variable|\n\s+at\s/);
+  });
+});
+
+describe('upgrade-plugin.sh: scoped doctor repair', () => {
+  function scopedRepairOptions(): Record<string, string> {
+    const entry = JSON.parse(fs.readFileSync(registry, 'utf8')).plugins['memesh@pcircle-memesh'][0];
+    return {
+      CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
+      MEMESH_UPGRADE_EXPECT_VERSION: '4.8.2',
+      MEMESH_UPGRADE_REPAIR_ENTRY_SHA256: createHash('sha256').update(JSON.stringify(entry)).digest('hex'),
+    };
+  }
+
+  posixOnly.each([true, false])('repairs the selected cache and preserves its sibling (recorded SHA already matches: %s)', (sameCommit) => {
+    const cacheRoot = path.join(home, '.claude/plugins/cache/pcircle-memesh/memesh');
+    const live = path.join(cacheRoot, '4.8.2');
+    const sibling = path.join(cacheRoot, '4.8.1');
+    fs.mkdirSync(sibling);
+    fs.writeFileSync(path.join(sibling, 'MARKER.txt'), 'sibling bytes');
+    fs.writeFileSync(path.join(live, 'package.json'), 'corrupt');
+    const checkoutBefore = git(marketplace, 'rev-parse', 'HEAD');
+    fs.writeFileSync(path.join(marketplace, 'RELEASE.txt'), 'release bytes');
+    git(marketplace, 'add', '-A');
+    git(marketplace, 'commit', '-q', '-m', 'verified release');
+    git(marketplace, 'push', '-q', 'origin', 'main');
+    const releaseCommit = git(marketplace, 'rev-parse', 'HEAD');
+    git(marketplace, 'reset', '--hard', checkoutBefore);
+    writeRegistry({ installPath: live, version: '4.8.2', gitCommitSha: sameCommit ? releaseCommit : checkoutBefore });
+    const registryBefore = fs.readFileSync(registry, 'utf8');
+
+    const r = runScript(scopedRepairOptions());
+
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(r.stdout).toContain('Repairing the selected 4.8.2 cache');
+    expect(fs.readFileSync(path.join(live, 'package.json'), 'utf8')).toBe(git(marketplace, 'show', releaseCommit + ':package.json'));
+    expect(fs.readFileSync(path.join(live, 'RELEASE.txt'), 'utf8')).toBe('release bytes');
+    expect(fs.readFileSync(path.join(sibling, 'MARKER.txt'), 'utf8')).toBe('sibling bytes');
+    expect(git(marketplace, 'rev-parse', 'HEAD')).toBe(checkoutBefore);
+    const registryAfter = fs.readFileSync(registry, 'utf8');
+    expect(JSON.parse(registryAfter).plugins['memesh@pcircle-memesh'][0].gitCommitSha).toBe(releaseCommit);
+    if (sameCommit) expect(registryAfter).toBe(registryBefore);
+  });
+
+  posixOnly('refuses to swap if a host registers during staging', () => {
+    const live = path.join(home, '.claude/plugins/cache/pcircle-memesh/memesh/4.8.2');
+    fs.writeFileSync(path.join(live, 'package.json'), 'original cache bytes');
+    writeRegistry({ installPath: live, version: '4.8.2', gitCommitSha: git(marketplace, 'rev-parse', 'HEAD') });
+    const registryBefore = fs.readFileSync(registry, 'utf8');
+    const pid = process.pid;
+    const hostsDir = path.join(home, '.memesh', 'live-hosts');
+    const hostRecord = path.join(hostsDir, pid + '.json');
+    const shim = shimNpmBeforeInstall([
+      'const fs = require("node:fs");',
+      'fs.mkdirSync(' + JSON.stringify(hostsDir) + ', { recursive: true });',
+      'fs.writeFileSync(' + JSON.stringify(hostRecord) + ', JSON.stringify({ pid: ' + pid + ' }));',
+    ].join('\n'));
+
+    const r = runScript({ ...scopedRepairOptions(), ...shim });
+
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toContain('could not confirm that MeMesh hosts are closed');
+    expect(fs.existsSync(hostRecord)).toBe(true);
+    expect(fs.readFileSync(path.join(live, 'package.json'), 'utf8')).toBe('original cache bytes');
+    expect(fs.readFileSync(registry, 'utf8')).toBe(registryBefore);
   });
 });
 

@@ -11,6 +11,43 @@ export const ConversationMessageActionSchema = z.discriminatedUnion('action', [
     z.object({ action: z.literal('status'), message_id: messageId.optional() }).strict(),
 ]);
 export const CONVERSATION_MESSAGE_INPUT_SCHEMA = { type: 'object', ...z.toJSONSchema(ConversationMessageActionSchema) };
+function discoverConversations(store) {
+    return store.discover().map(({ id, host, machine, online }) => ({
+        address: machine === store.machine ? id : id + '@' + machine, host, machine, online,
+    }));
+}
+export async function diagnoseConversationDiscovery(session, recipient, readNetwork) {
+    const store = new ConversationMessages();
+    let conversations;
+    try {
+        conversations = discoverConversations(store);
+    }
+    finally {
+        store.close();
+    }
+    const network = await readNetwork().catch(() => null);
+    const peer = recipient?.split('@')[1];
+    const sender = session ? conversations.find(row => row.address === session) : undefined;
+    const target = recipient ? conversations.find(row => row.address === recipient) : undefined;
+    const networkState = network === null ? 'unknown' : network.joined ? 'joined' : 'not_joined';
+    const bridge = !network?.joined ? null
+        : network.bridge.unresponsive ? 'unresponsive' : network.bridge.running ? 'running' : 'stopped';
+    const member = peer && network?.joined ? network.members.some(row => row.name.toLowerCase() === peer) : null;
+    return {
+        conversations: recipient ? (target ? [target] : []) : conversations,
+        sender: { address: session ?? null, status: sender ? (sender.online ? 'online' : 'offline') : session ? 'unregistered' : 'no_host_identity' },
+        network: { status: networkState, bridge, relay: network?.joined ? network.bridge.relay_state : null },
+        recipient: recipient ? {
+            address: recipient,
+            status: target ? (target.online ? 'online' : 'offline') : 'registration_not_observed',
+            peer_in_roster: member,
+            project: 'unverified',
+        } : null,
+        hint: peer && !target
+            ? 'Verify the peer membership and bridge on both machines, then check registration in the exact target host session.'
+            : !sender ? 'Send from the registered host conversation; run this diagnostic there to check its identity.' : undefined,
+    };
+}
 export async function executeConversationMessageAction(input, context) {
     const action = ConversationMessageActionSchema.parse(input);
     if (action.action !== 'discover' && !(context.owner && action.action === 'status') && !context.session) {
@@ -19,7 +56,7 @@ export async function executeConversationMessageAction(input, context) {
     const store = new ConversationMessages();
     try {
         switch (action.action) {
-            case 'discover': return { conversations: store.discover().map(({ id, host, machine, online }) => ({ address: machine === store.machine ? id : `${id}@${machine}`, host, machine, online })) };
+            case 'discover': return { conversations: discoverConversations(store) };
             case 'status': return { messages: store.status(context.owner ? undefined : context.session, action.message_id) };
             case 'read': return { message: store.read(context.session, action.message_id) };
             case 'send': {
