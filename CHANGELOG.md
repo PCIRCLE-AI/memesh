@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Recall keeps memory content visible when conflicts or relations are numerous, reports how many details fit, and limits CLI JSON and MCP recall output to 32 KiB.
+
 ## [4.13.1]
 
 - Pair computers over a trusted SSH connection with `memesh network pair`. Repeating a pairing confirms the existing membership.

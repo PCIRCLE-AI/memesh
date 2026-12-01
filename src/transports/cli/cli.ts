@@ -719,10 +719,6 @@ program
             console.log(JSON.stringify(entity, null, 2));
           }
         }
-        if (conflicts.length > 0) {
-          console.log('\nWarning: Conflicts detected:');
-          for (const conflict of conflicts) console.log(`  ${conflict}`);
-        }
       } else if (entities.length === 0) {
         // Every match can be too large to show (a huge metadata blob): say
         // so, never "No results found" for results that exist.
@@ -777,11 +773,13 @@ program
         if (entities_omitted) {
           console.log(`(${entities_omitted.total - entities_omitted.shown} more result(s) ${RECALL_OMITTED_HINT})`);
         }
-        if (conflicts.length > 0) {
-          console.log('\nWarning: Conflicts detected:');
-          for (const c of conflicts) {
-            console.log(`  ${c}`);
-          }
+      }
+      if (!opts.json && (conflicts.length || result.conflicts_omitted)) {
+        console.log('\nWarning: Conflicts detected:');
+        for (const conflict of conflicts) console.log(`  ${conflict}`);
+        if (result.conflicts_omitted) {
+          const { shown, total } = result.conflicts_omitted;
+          console.log(`  Showing ${shown} of ${total} conflicts.`);
         }
       }
     });

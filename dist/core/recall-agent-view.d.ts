@@ -11,6 +11,10 @@ export interface RecallTruncationInfo {
         shown: number;
         total: number;
     };
+    relations?: {
+        shown: number;
+        total: number;
+    };
 }
 export type AgentRecallEntity = Entity & {
     truncated?: RecallTruncationInfo;
@@ -35,6 +39,10 @@ export interface RecallForAgentResult {
         shown: number;
         total: number;
     };
+    conflicts_omitted?: {
+        shown: number;
+        total: number;
+    };
     scope?: RecallScope;
 }
 export declare function capRecallForAgent(result: {
@@ -45,6 +53,10 @@ export declare function capRecallForAgent(result: {
 }, scope?: RecallScope): RecallForAgentResult;
 export declare function agentRecallEnvelope(r: RecallForAgentResult): {
     scope?: RecallScope | undefined;
+    conflicts_omitted?: {
+        shown: number;
+        total: number;
+    } | undefined;
     entities_omitted?: {
         shown: number;
         total: number;
