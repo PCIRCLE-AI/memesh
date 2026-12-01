@@ -17,7 +17,7 @@ import { agentRecallEnvelope } from '../../core/recall-agent-view.js';
 import { getConfigDir, readConfig, updateConfig } from '../../core/config.js';
 import { SESSION_LIMIT_MIN, SESSION_LIMIT_MAX, resolveSessionLimit } from '../../core/session-limit.js';
 import { updateNoticeForEntryPoint } from '../../core/update-entrypoint.js';
-import { removeRetiredConfigKeys, pluginHostFromDoctorCheck, refreshPluginCache } from '../../core/doctor-fixes.js';
+import { currentPluginCacheHost, removeRetiredConfigKeys, pluginHostFromDoctorCheck, refreshPluginCache, startPluginCacheReinstall } from '../../core/doctor-fixes.js';
 import { findPackageRoot } from '../../core/package-root.js';
 import { isOnPath } from '../../core/host-presence.js';
 import { getDbPath, getMemeshDirFromDbPath, getProjectIds, getProjectName, homeDir, redactSecrets, redactUserPaths } from '../../core/paths.js';
@@ -39,7 +39,7 @@ import { formatJourney, refreshExistingJourneyRecord, runInstallJourney, runPost
 import { getTaskState, setTaskState, TaskStateUnreadableError } from '../../core/task-state-store.js';
 import { TASK_STATE_FIELDS, taskStateLines, type TaskStateField } from '../../core/task-state.js';
 import type { LessonSeverity, MergeStrategy, ExportResult } from '../../core/types.js';
-import { executeConversationMessageAction } from '../conversation-messaging.js';
+import { diagnoseConversationDiscovery, executeConversationMessageAction } from '../conversation-messaging.js';
 import { ConversationMessages, renderConversationMessage } from '../../core/conversation-messages.js';
 import { hostSessionFromEnv } from '../../core/host-session.js';
 import { exportSigningKey, signExport, verifyExport } from '../../core/export-signature.js';
@@ -47,6 +47,7 @@ import { pluginHostConfigRoot, versionedPluginCacheRoots } from '../../core/inst
 import { belongsToAnotherUser, databaseFiles, isWritable, shellQuote } from '../../core/file-mode.js';
 import { registerNetworkCommand } from '../../network/command.js';
 import { bootstrapNetworkBridge } from '../../network/auto-start.js';
+import { getNetworkStatus } from '../../network/operations.js';
 import { ZodError } from 'zod';
 
 /** What the kg previews print when the database cannot be opened read-only. */
@@ -1302,8 +1303,22 @@ async function runConversationMessageAction(input: unknown, context: { session?:
 
 conversationMessageCmd
   .command("discover")
-  .description("Discover local registered conversations")
-  .action(() => runConversationMessageAction({ action: "discover" }, { session: hostSessionFromEnv() }));
+  .description("Discover registered conversations")
+  .option("--diagnose [address]", "Show session, membership and bridge observations, optionally for one address")
+  .action(async (opts: { diagnose?: true | string }) => {
+    const session = hostSessionFromEnv();
+    if (!opts.diagnose) {
+      await runConversationMessageAction({ action: "discover" }, { session });
+      return;
+    }
+    const recipient = typeof opts.diagnose === 'string' ? opts.diagnose : undefined;
+    try {
+      console.log(JSON.stringify(await diagnoseConversationDiscovery(session, recipient, () => getNetworkStatus(cliNetworkContext()))));
+    } catch (error) {
+      console.error('Error: ' + cliErrorText(error));
+      process.exitCode = 1;
+    }
+  });
 
 conversationMessageCmd
   .command("send")
@@ -2496,7 +2511,7 @@ program
   .option('--json', 'Output machine-readable diagnostics as JSON')
   .option('--probe-http', 'Also probe the local HTTP server health endpoint')
   .option('--url <url>', 'Base URL for --probe-http', 'http://127.0.0.1:3737')
-  .option('--fix', 'Apply the whitelisted fixes doctor prescribes (asks per fix; --yes skips asking)')
+  .option('--fix [check-id]', 'Apply prescribed fixes, optionally for one check (asks per fix; --yes skips asking)')
   .option('--yes', 'With --fix: apply without asking')
   .option('--journey', 'Instead of the health report, run the install journey once (store, search, send, read back) in a throwaway folder; exit 1 if any step fails. Never opens your memory database. It reads the saved journey result (post-install-journey.json in ~/.memesh) and replaces it only if it is already there and valid.')
   .action(async (opts) => {
@@ -2549,15 +2564,28 @@ program
             ? `removed ${fixed.removed.join(', ')} (backup: ${fixed.backupPath})`
             : 'no retired settings found';
         },
-        'plugin-cache-refresh': (check) => refreshPluginCache(packageRoot, pluginHostFromDoctorCheck(check)).output || 'plugin cache refreshed',
+        'plugin-cache-refresh': (check) => {
+          if (check.id === 'plugin-cache') {
+            const host = currentPluginCacheHost(packageRoot, pkg.version, check);
+            if (!host) throw new Error('Run the verified reinstall from the installed plugin that owns this cache.');
+            return startPluginCacheReinstall(packageRoot, host).output;
+          }
+          return refreshPluginCache(packageRoot, pluginHostFromDoctorCheck(check)).output;
+        },
       };
       // Say why the hook wiring is left alone: with no agent host installed,
       // writing Claude Code's settings would configure a program that is not there.
       const noHost = result.checks.find((c) => c.code === 'hook-wiring.no-host');
       if (noHost) console.log(`Skipped: hook wiring. ${noHost.summary} ${noHost.fix ?? ''}`.trim());
-      const fixable = result.checks.filter((c) => c.fixId && (c.status === 'warn' || c.status === 'fail'));
+      const checkId = typeof opts.fix === 'string' ? opts.fix : undefined;
+      const fixable = result.checks.filter((c) => c.fixId && (c.status === 'warn' || c.status === 'fail') && (!checkId || c.id === checkId));
       if (fixable.length === 0) {
-        console.log('Nothing on the --fix whitelist to apply.');
+        if (checkId && !result.checks.some(check => check.id === checkId)) {
+          console.error('No doctor check has the requested ID. Run memesh doctor --json to see the available checks.');
+          fixFailed = true;
+        } else {
+          console.log('Nothing on the --fix whitelist to apply.');
+        }
       } else {
         if (!opts.yes && !process.stdin.isTTY) {
           console.error('Not a terminal and --yes not given — nothing was changed. Re-run with: memesh doctor --fix --yes');
@@ -3116,15 +3144,19 @@ async function hermesProject(): Promise<{ project: string | null; cwd?: string }
   return { project: resolution.project, cwd };
 }
 
-function bootstrapHermesNetworkBridge(): void {
+function cliNetworkContext() {
   const assetsDir = fileURLToPath(new URL('../../network/', import.meta.url));
+  return {
+    dataDir: path.resolve(getMemeshDirFromDbPath()), dbPath: getDbPath(),
+    bridgeEntry: path.join(assetsDir, 'bridge.js'), assetsDir,
+  };
+}
+
+function bootstrapHermesNetworkBridge(): void {
   const cliEntry = process.argv[1] ?? fileURLToPath(import.meta.url);
   // This is deliberately detached from the action: an unavailable bridge must
   // never make a local message action or memory prefetch unavailable.
-  void bootstrapNetworkBridge({
-    dataDir: path.resolve(getMemeshDirFromDbPath()), dbPath: getDbPath(),
-    bridgeEntry: path.join(assetsDir, 'bridge.js'), assetsDir,
-  }, cliEntry).catch(error => {
+  void bootstrapNetworkBridge(cliNetworkContext(), cliEntry).catch(error => {
     console.error(`MeMesh Hermes network bridge bootstrap failed: ${cliErrorText(error)}`);
   });
 }

@@ -4112,7 +4112,7 @@ describe('shell CLI on PATH check (plugin-without-global gotcha)', () => {
       fs.writeFileSync(registry, JSON.stringify({ plugins: { 'memesh@pcircle-memesh': [entry] } }));
       return registry;
     }
-    async function run(packageRoot: string, registry: string, marketplaceSha: string | null, channel: 'plugin-marketplace' | 'npm-global' = 'plugin-marketplace', discovery: Array<{ host: 'claude-code' | 'codex'; packageRoot: string; installedPluginsPath?: string }> = [], codexMarketplaceSha: string | null = marketplaceSha) {
+    async function run(packageRoot: string, registry: string, marketplaceSha: string | null, channel: 'plugin-marketplace' | 'npm-global' = 'plugin-marketplace', discovery: Array<{ host: 'claude-code' | 'codex'; packageRoot: string; installedPluginsPath?: string }> = [], codexMarketplaceSha: string | null = marketplaceSha, claudeReleaseFilesImpl?: Parameters<typeof runDoctorImpl>[0]['claudeReleaseFilesImpl']) {
       return runDoctor({
         packageRoot,
         packageVersion: '4.8.2',
@@ -4124,6 +4124,7 @@ describe('shell CLI on PATH check (plugin-without-global gotcha)', () => {
         getInstallChannelSupportImpl: () => PLUGIN_SUPPORT,
         installedPluginsPathImpl: registry,
         marketplaceHeadShaImpl: (host) => host === 'codex' ? codexMarketplaceSha : marketplaceSha,
+        claudeReleaseFilesImpl,
         pluginCacheDiscoveryImpl: () => discovery,
         nativeBindingProbeImpl: () => ({ ok: true }),
         resolveShellMemeshImpl: () => null,
@@ -4177,6 +4178,7 @@ describe('shell CLI on PATH check (plugin-without-global gotcha)', () => {
       const result = await run(packageRoot, registry, 'b'.repeat(40));
       const check = result.checks.find((c) => c.id === 'plugin-cache');
       expect(check?.status).toBe('pass');
+      expect(check?.informational).toBe(true);
       expect(check?.code).toBe('plugin-cache.behind-marketplace');
       expect(check?.summary).toContain('aaaaaaaa');
       expect(check?.summary).toContain('bbbbbbbb');
@@ -4187,6 +4189,29 @@ describe('shell CLI on PATH check (plugin-without-global gotcha)', () => {
       expect(check?.summary).not.toContain('upgrade-plugin');
       expect(check?.summary).not.toContain('marketplace upgrade');
       expect(check?.fixId, 'a marketplace that moved ahead must not offer an automatic repair that installs unchecked code').toBeUndefined();
+    });
+
+    it('distinguishes same-version stale bytes from a release whose marketplace has advanced', async () => {
+      const packageRoot = createPackageRoot();
+      tempRoots.push(packageRoot);
+      const commit = 'a'.repeat(40);
+      const registry = registryWith(packageRoot, { installPath: packageRoot, version: '4.8.2', gitCommitSha: commit });
+      const hook = path.join(packageRoot, 'scripts/hooks/session-start.js');
+      const updater = path.join(packageRoot, 'dist/core/auto-update.js');
+      const files = [hook, updater];
+      for (const file of files) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, 'official artifact');
+      }
+      const hashes = files.map(() => createHash('sha256').update('official artifact').digest('hex'));
+      const runWithTag = async () => (await run(packageRoot, registry, 'b'.repeat(40), 'plugin-marketplace', [], null,
+        () => ({ commit, hashes }))).checks.find((check) => check.id === 'plugin-cache');
+      expect(await runWithTag()).toMatchObject({ status: 'pass', label: 'Claude Code cache matches the local release tag' });
+      fs.writeFileSync(hook, 'different bytes with the same package version');
+      expect(await runWithTag()).toMatchObject({ status: 'warn', fixId: 'plugin-cache-refresh', params: { host: 'Claude Code' } });
+      fs.writeFileSync(hook, 'official artifact');
+      fs.unlinkSync(updater);
+      expect(await runWithTag()).toMatchObject({ status: 'warn', fixId: 'plugin-cache-refresh' });
     });
 
     it('WARNs, and names the reinstall, when Claude Code\'s record says another version than the plugin that is running (cache and record disagree)', async () => {

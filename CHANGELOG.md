@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [4.13.1]
+
+- Pair computers over a trusted SSH connection with `memesh network pair`. Repeating a pairing confirms the existing membership.
+- Use `memesh message discover --diagnose` to check conversation registration and bridge state before sending.
+- Doctor can repair a selected same-version Claude Code cache from a verified release and preserve other cached versions.
+
 ## [4.13.0]
 
 ### Memory and continuation

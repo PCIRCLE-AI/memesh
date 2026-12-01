@@ -17,6 +17,7 @@ import { encodeLink, hashToken, parseLink } from '../../src/network/invites.js';
 import { JOIN_REQUEST_MAX_BYTES } from '../../src/network/join-protocol.js';
 import { bridgeUp, createLink, createNetwork, getNetworkStatus as readNetworkStatus, joinNetwork, type JoinedStatus } from '../../src/network/operations.js';
 import { verifyRoster } from '../../src/network/roster.js';
+import { pairNetwork, type PairResponse } from '../../src/network/pairing.js';
 import { checkRuntime, ensureRuntime, isPlatformSupported } from '../../src/network/runtime.js';
 import { BRIDGE_BUSY_TIMEOUT_MS } from '../../src/network/bridge-serve.js';
 import { openNetworkStore, readConfig, signedRosterOf } from '../../src/network/store.js';
@@ -175,6 +176,32 @@ describe.skipIf(!supported || process.platform === 'win32')('two machines, relay
     ];
     for (const text of looked) expect(text).not.toContain(token);
   });
+
+  it('pairs through the stdin endpoint and native direct bridge, and reads back the existing pair', async () => {
+    const inviter = machine();
+    const target = machine();
+    createNetwork(inviter, { name: 'pair-owner', person: 'kt', relay: 'off' });
+    const transport = {
+      async request(input: string): Promise<PairResponse> {
+        const peer = spawnSync(process.execPath, [tree.cli, 'network', 'pair', '--accept'], {
+          env: childEnv(target), input, encoding: 'utf8', timeout: 40_000,
+        });
+        expect(peer.status).toBe(0);
+        expect(peer.stdout + peer.stderr).not.toContain('memesh://join/');
+        return JSON.parse(peer.stdout) as PairResponse;
+      },
+    };
+    const options = { name: 'pair-peer', person: 'kt' };
+    const first = await pairNetwork(inviter, transport, options);
+    const second = await pairNetwork(inviter, transport, options);
+    expect(second.machineId).toBe(first.machineId);
+    expect(second.networkId).toBe(first.networkId);
+    const ownerView = await getNetworkStatus(inviter);
+    const targetView = await getNetworkStatus(target);
+    expect(ownerView.members).toEqual(targetView.members);
+    expect(ownerView.roster_version).toBe(2);
+    expect(targetView.bridge.running).toBe(true);
+  }, 90_000);
 
   it('a second use from another machine is refused invite_used', async () => {
     const { link } = await inviteFrom(owner);

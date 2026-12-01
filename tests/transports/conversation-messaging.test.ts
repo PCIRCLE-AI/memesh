@@ -4,7 +4,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConversationMessages } from '../../src/core/conversation-messages.js';
-import { executeConversationMessageAction, ConversationMessageActionSchema } from '../../src/transports/conversation-messaging.js';
+import { diagnoseConversationDiscovery, executeConversationMessageAction, ConversationMessageActionSchema } from '../../src/transports/conversation-messaging.js';
 import { handleTool } from '../../src/mcp/tools.js';
 import * as wake from '../../src/host-adapters/conversation-wake.js';
 
@@ -21,6 +21,20 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); fs.rmSync(root, { recursive: true, force: true }); });
 
 describe('four conversation message actions', () => {
+  it('reports an unresponsive bridge instead of readiness when both observations are present', async () => {
+    const result = await diagnoseConversationDiscovery('A', 'target@dgx94', async () => ({
+      joined: true, network_id: 'test-network', machine_id: 'mac', machine_name: 'mac', person: 'kt',
+      role: 'owner', relay: 'off', roster_version: 2,
+      members: [{ machine_id: 'remote', name: 'dgx94', person: 'kt', joined_at: '2026-12-01T00:00:00.000Z' }],
+      bridge: {
+        running: true, unresponsive: true, relay_state: null, pid: 1, started_at: null,
+        last_error: null, last_error_at: null, earlier_error: null, joins_accepted: 0, joins_refused: 0, non_member_refused: 0,
+      },
+    }));
+    expect(result.network).toMatchObject({ status: 'joined', bridge: 'unresponsive' });
+    expect(result.recipient).toMatchObject({ status: 'registration_not_observed', peer_in_roster: true });
+  });
+
   it('supports send/read/reply/status with no graph or project', async () => {
     const sent = await executeConversationMessageAction({ action: 'send', recipient: 'B', kind: 'question', body: 'START MID END' }, { session: 'A' }) as { message_id: string };
     expect(await executeConversationMessageAction({ action: 'read', message_id: sent.message_id }, { session: 'B' })).toMatchObject({ message: { body: 'START MID END' } });

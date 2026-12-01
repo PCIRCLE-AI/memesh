@@ -1,9 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { findRetiredConfigKeys, getConfigPath, ConfigUnreadableError } from './config.js';
-import { PLUGIN_REFRESH_COMMANDS } from './install-channel.js';
-import { startReinstall } from './auto-update.js';
+import { detectPluginHost, pluginHostConfigRoot, PLUGIN_REFRESH_COMMANDS } from './install-channel.js';
+import { liveHostPids, startReinstall, updateControlDir, verifyReleaseForPluginRepair } from './auto-update.js';
+
+export const CLAUDE_RELEASE_FILES = ['scripts/hooks/session-start.js', 'dist/core/auto-update.js'] as const;
 
 export interface RetiredConfigCleanupResult {
   changed: boolean;
@@ -114,13 +117,142 @@ export function pluginHostFromDoctorCheck(check: { params?: Record<string, strin
   throw new Error('The plugin host for this repair is unknown; re-run memesh doctor first.');
 }
 
+/** The background updater acts on the running installation, not a discovered sibling. */
+export function currentPluginCacheHost(
+  packageRoot: string,
+  packageVersion: string,
+  check: { id: string; params?: Record<string, string | number> },
+): 'claude-code' | 'codex' | null {
+  if (check.id !== 'plugin-cache') return null;
+  const host = pluginHostFromDoctorCheck(check);
+  const cache = path.join(pluginHostConfigRoot(host), 'plugins', 'cache', 'pcircle-memesh', 'memesh');
+  return detectPluginHost(packageRoot) === host
+    && !path.relative(cache, path.dirname(packageRoot))
+    && path.basename(packageRoot) === packageVersion ? host : null;
+}
+
+export function startPluginCacheReinstall(packageRoot: string, host: 'claude-code' | 'codex'): PluginRefreshResult {
+  return { host, command: PLUGIN_REFRESH_COMMANDS[host], exitCode: 0, output: startReinstall(packageRoot).message, restartRequired: true };
+}
+
 /**
- * `doctor --fix` and the dashboard's repair button for a plugin cache: start the verified reinstall (the same checks an update
- * takes: source, backup, pinned install, read-back) in the background and say so. It takes minutes, more than either can
- * wait for; the result lands in the record `memesh doctor` reads. The old repair ran the marketplace's current branch,
- * unchecked, whatever the `autoUpdate` setting said.
+ * Repair a single, canonical Claude cache with a source-verified release pin.
+ *
+ * A global `memesh doctor` must never start its own updater for a diagnostic
+ * about another install. Use this install's repair engine and source-verify
+ * the selected release before replacing its cache.
  */
 export function refreshPluginCache(packageRoot: string, host: 'claude-code' | 'codex'): PluginRefreshResult {
-  const started = startReinstall(packageRoot);
-  return { host, command: PLUGIN_REFRESH_COMMANDS[host], exitCode: 0, output: started.message, restartRequired: true };
+  if (host !== 'claude-code') {
+    throw new Error('Codex plugin caches are not repaired automatically from this install; run the verified reinstall using the installed Codex plugin CLI.');
+  }
+  const target = uniqueCanonicalClaudeTarget();
+  assertNoLiveHosts();
+  const repairScript = path.join(packageRoot, 'scripts', 'upgrade-plugin.sh');
+  if (!regularFile(repairScript)) throw new Error('The current MeMesh installation has no Claude cache repair script.');
+  const engineFromTarget = path.relative(fs.realpathSync(target.installPath), fs.realpathSync(repairScript));
+  if (!path.isAbsolute(engineFromTarget) && !engineFromTarget.startsWith('..' + path.sep)) {
+    throw new Error('Run memesh doctor from a separate MeMesh installation to repair this Claude cache.');
+  }
+
+  const verified = verifyReleaseForPluginRepair(packageRoot, target.version);
+  if (!verified.ok) throw new Error(`Could not verify the recorded ${target.version} release; the Claude cache was not changed (${verified.reason}).`);
+  try {
+    const current = uniqueCanonicalClaudeTarget();
+    if (current.installPath !== target.installPath || current.registryFingerprint !== target.registryFingerprint) {
+      throw new Error('The selected Claude cache changed while verifying the release; run doctor again.');
+    }
+    assertNoLiveHosts();
+    const run = spawnSync('bash', [repairScript], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        CLAUDE_CONFIG_DIR: target.configRoot,
+        MEMESH_UPGRADE_PIN_COMMIT: verified.gitCommit,
+        MEMESH_UPGRADE_EXPECT_VERSION: target.version,
+        MEMESH_UPGRADE_REPAIR_ENTRY_SHA256: target.registryFingerprint,
+        MEMESH_UPGRADE_PLUGIN_SOURCE_ONLY: '0',
+      },
+    });
+    if (run.status !== 0 || run.error) throw new Error('The verified cache replacement did not complete.');
+    const installed = uniqueCanonicalClaudeTarget();
+    if (installed.installPath !== target.installPath || installed.commit !== verified.gitCommit
+      || !criticalCacheFilesMatch(target.installPath, verified.releaseRoot)) {
+      throw new Error('The Claude registry and runtime files did not read back as the verified release.');
+    }
+  } finally {
+    verified.cleanup();
+  }
+  return {
+    host,
+    command: PLUGIN_REFRESH_COMMANDS[host],
+    exitCode: 0,
+    output: `Repaired the canonical Claude Code cache for ${target.version} from a source-verified release. Restart Claude Code before using it.`,
+    restartRequired: true,
+  };
+}
+
+function assertNoLiveHosts(): void {
+  const live = liveHostPids(updateControlDir());
+  if (live === null) throw new Error('Could not verify whether a MeMesh host is running; the Claude cache was not changed.');
+  if (live.length > 0) throw new Error('A MeMesh host is still running; close it before repairing the Claude cache.');
+}
+
+interface ClaudeCacheTarget { configRoot: string; installPath: string; version: string; registryFingerprint: string; commit: unknown }
+
+function regularFile(file: string): boolean {
+  try {
+    const stat = fs.lstatSync(file);
+    return stat.isFile() && !stat.isSymbolicLink();
+  } catch { return false; }
+}
+
+function criticalCacheFilesMatch(cache: string, release: string): boolean {
+  try {
+    return CLAUDE_RELEASE_FILES.every(relative => {
+      const cached = path.join(cache, relative);
+      return regularFile(cached) && fs.readFileSync(cached).equals(fs.readFileSync(path.join(release, relative)));
+    });
+  } catch { return false; }
+}
+
+/** Only the one registry entry at the host's canonical versioned path is repairable. */
+function uniqueCanonicalClaudeTarget(): ClaudeCacheTarget {
+  const configRoot = pluginHostConfigRoot('claude-code');
+  const registryPath = path.join(configRoot, 'plugins', 'installed_plugins.json');
+  let entries: unknown;
+  try {
+    const registry = JSON.parse(fs.readFileSync(registryPath, 'utf8')) as { plugins?: Record<string, unknown> };
+    entries = registry.plugins?.['memesh@pcircle-memesh'];
+  } catch {
+    throw new Error('The Claude plugin registry is unreadable; the cache was not changed.');
+  }
+  if (!Array.isArray(entries) || entries.length !== 1) {
+    throw new Error('The Claude plugin registry does not identify one cache to repair; the cache was not changed.');
+  }
+  const entry = entries[0];
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+    throw new Error('The Claude plugin registry entry is malformed; the cache was not changed.');
+  }
+  const record = entry as { installPath?: unknown; version?: unknown; gitCommitSha?: unknown };
+  if (typeof record.installPath !== 'string' || typeof record.version !== 'string'
+    || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(record.version)) {
+    throw new Error('The Claude plugin registry has no canonical versioned cache target; the cache was not changed.');
+  }
+  const cacheRoot = path.join(configRoot, 'plugins', 'cache', 'pcircle-memesh', 'memesh');
+  const installPath = path.resolve(record.installPath);
+  if (installPath !== path.join(cacheRoot, record.version)) {
+    throw new Error('The Claude plugin registry points outside its canonical cache target; the cache was not changed.');
+  }
+  try {
+    const stat = fs.lstatSync(installPath);
+    const realConfig = fs.realpathSync(configRoot);
+    if (!stat.isDirectory() || fs.realpathSync(installPath) !== path.join(realConfig, path.relative(configRoot, installPath))) {
+      throw new Error('not a canonical directory');
+    }
+  } catch {
+    throw new Error('The canonical Claude plugin cache is missing or unsafe to replace; the cache was not changed.');
+  }
+  const registryFingerprint = createHash('sha256').update(JSON.stringify(record)).digest('hex');
+  return { configRoot, installPath, version: record.version, registryFingerprint, commit: record.gitCommitSha };
 }

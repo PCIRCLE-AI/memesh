@@ -107,6 +107,16 @@ MARKETPLACE_DIR="$CLAUDE_CONFIG_ROOT/plugins/marketplaces/pcircle-memesh"
 INSTALL_REGISTRY="$CLAUDE_CONFIG_ROOT/plugins/installed_plugins.json"
 CACHE_ROOT="$CLAUDE_CONFIG_ROOT/plugins/cache/pcircle-memesh/memesh"
 LOCK_DIR="$CACHE_ROOT.lock"
+# Doctor supplies the digest of the one installed entry it selected and verified.
+REPAIR_ENTRY_SHA256="${MEMESH_UPGRADE_REPAIR_ENTRY_SHA256:-}"
+if [ -n "$REPAIR_ENTRY_SHA256" ] && {
+  ! [[ "$REPAIR_ENTRY_SHA256" =~ ^[0-9a-f]{64}$ ]] \
+  || ! [[ "${MEMESH_UPGRADE_PIN_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]] \
+  || ! [[ "${MEMESH_UPGRADE_EXPECT_VERSION:-}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]];
+}; then
+  echo "ERROR: scoped repair requires a selected registry entry and an exact release pin and version." >&2
+  exit 1
+fi
 # Use the checker shipped beside this upgrade script, not a file newly staged
 # from the target commit. This keeps upgrades from legacy marketplace commits
 # testable and prevents a target archive from disabling its own validation.
@@ -280,7 +290,8 @@ fi
 # read. The index is used later only after the registry's exact bytes still
 # match this digest, so a concurrent reorder cannot redirect the write.
 read_entry_snapshot() {
-  INSTALL_REGISTRY="$INSTALL_REGISTRY" CACHE_ROOT="$CACHE_ROOT" NEW_VERSION="$1" node -e "
+  INSTALL_REGISTRY="$INSTALL_REGISTRY" CACHE_ROOT="$CACHE_ROOT" NEW_VERSION="$1" \
+    CLAUDE_CONFIG_ROOT="$CLAUDE_CONFIG_ROOT" REPAIR_ENTRY_SHA256="$REPAIR_ENTRY_SHA256" node -e "
   const fs = require('fs'), path = require('path'), crypto = require('crypto');
   const registryPath = process.env.INSTALL_REGISTRY;
   let before, fd;
@@ -362,6 +373,24 @@ read_entry_snapshot() {
     && path.resolve(entry.installPath) === expectedPath
     ? 'canonical'
     : 'noncanonical';
+  if (process.env.REPAIR_ENTRY_SHA256) {
+    const entryDigest = crypto.createHash('sha256').update(JSON.stringify(entry)).digest('hex');
+    if (entries.length !== 1 || version !== process.env.NEW_VERSION || installPathState !== 'canonical'
+      || entryDigest !== process.env.REPAIR_ENTRY_SHA256) {
+      process.stdout.write('repair-target-changed');
+      process.exit(0);
+    }
+    try {
+      const configRoot = process.env.CLAUDE_CONFIG_ROOT;
+      const expectedRealPath = path.join(fs.realpathSync(configRoot), path.relative(configRoot, expectedPath));
+      if (!fs.lstatSync(expectedPath).isDirectory() || fs.realpathSync(expectedPath) !== expectedRealPath) {
+        throw new Error('not a canonical directory');
+      }
+    } catch {
+      process.stdout.write('repair-target-changed');
+      process.exit(0);
+    }
+  }
   // D9's cache sweep must never remove a directory the registry ITSELF
   // still points to, canonical or not — this is the one directory the
   // 'noncanonical … repairing it' path above (section 2) deliberately
@@ -443,7 +472,7 @@ fi
 # Everything that can refuse has refused. Only now is the marketplace checkout moved to the release (so that it and the install agree
 # for Claude Code and for `memesh doctor`). The install itself is the commit's own files (git archive, below), so a checkout that cannot be
 # fast-forwarded (edited tracked files, local commits) is left alone, with a warning, and does not stop it.
-if [ -n "${MEMESH_UPGRADE_PIN_COMMIT:-}" ]; then
+if [ -n "${MEMESH_UPGRADE_PIN_COMMIT:-}" ] && [ -z "$REPAIR_ENTRY_SHA256" ]; then
   FF_ERROR="$(git -C "$MARKETPLACE_DIR" merge --ff-only "$MARKETPLACE_SHA" --quiet 2>&1)" || {
     echo "WARNING: the marketplace checkout was not moved to the release ($FF_ERROR); it stays where it is. The install uses the release's own files." >&2
   }
@@ -459,6 +488,10 @@ ENTRY_SNAPSHOT="$(read_entry_snapshot "$NEW_VERSION")" || {
 IFS=$'\t' read -r ENTRY_STATE ENTRY_INDEX CURRENT_VERSION INSTALLED_SHA ORIGINAL_REGISTRY_SHA256 INSTALL_PATH_STATE ORIGINAL_REGISTRY_DEV ORIGINAL_REGISTRY_INO RECORDED_INSTALL_BASENAME <<< "$ENTRY_SNAPSHOT"
 [ "$RECORDED_INSTALL_BASENAME" = "-" ] && RECORDED_INSTALL_BASENAME=""
 case "$ENTRY_STATE" in
+  repair-target-changed)
+    echo "ERROR: scoped repair requires the original canonical cache and registry entry at $NEW_INSTALL_PATH." >&2
+    exit 1
+    ;;
   identity-changed)
     echo "ERROR: installed_plugins.json changed file identity while this upgrade was reading it — refusing to continue." >&2
     exit 1
@@ -511,7 +544,9 @@ echo "==> Currently installed: $CURRENT_VERSION"
 # that, not the version string. CURRENT_VERSION and INSTALLED_SHA came from
 # the same authority-bound registry snapshot above.
 
-if [ "$CURRENT_VERSION" = "$NEW_VERSION" ]; then
+if [ -n "$REPAIR_ENTRY_SHA256" ]; then
+  echo "==> Repairing the selected $NEW_VERSION cache."
+elif [ "$CURRENT_VERSION" = "$NEW_VERSION" ]; then
   if [ "$INSTALLED_SHA" = "$MARKETPLACE_SHA" ] \
     && [ "$INSTALL_PATH_STATE" = "canonical" ] \
     && [ -d "$NEW_INSTALL_PATH" ] \
@@ -643,6 +678,22 @@ if [ -f "$STAGE_PATH/hooks/hooks.json" ] || [ -f "$STAGE_PATH/.claude-plugin/plu
 fi
 
 # ─── 5. Swap the staged copy in ───────────────────────────────────────────
+if [ -n "$REPAIR_ENTRY_SHA256" ]; then
+  if [ "$(read_entry_snapshot "$NEW_VERSION")" != "$ENTRY_SNAPSHOT" ]; then
+    echo "ERROR: the scoped repair target or registry changed during staging — the live cache was not touched." >&2
+    exit 1
+  fi
+  # A host may have started while the repair was staging dependencies.
+  if ! node --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const { liveHostPids, updateControlDir } = await import(pathToFileURL(process.argv[1]));
+    const live = liveHostPids(updateControlDir());
+    process.exit(live !== null && live.length === 0 ? 0 : 1);
+  ' "$UPGRADE_SCRIPT_DIR/../dist/core/auto-update.js"; then
+    echo "ERROR: scoped repair could not confirm that MeMesh hosts are closed — the live cache was not touched." >&2
+    exit 1
+  fi
+fi
 if [ -e "$NEW_INSTALL_PATH" ] || [ -L "$NEW_INSTALL_PATH" ]; then
   HAD_LIVE_CACHE=1
 fi
@@ -668,7 +719,11 @@ mv "$STAGE_PATH" "$NEW_INSTALL_PATH" || {
 # only for this short registry critical section;
 # before it, the signal trap restores the cache, and after it the registry and
 # live path already agree.
-echo "==> Updating installed_plugins.json..."
+if [ -n "$REPAIR_ENTRY_SHA256" ] && [ "$INSTALLED_SHA" = "$MARKETPLACE_SHA" ]; then
+  echo "==> Checking installed_plugins.json..."
+else
+  echo "==> Updating installed_plugins.json..."
+fi
 trap '' INT TERM HUP
 NEW_INSTALL_PATH="$NEW_INSTALL_PATH" \
 NEW_VERSION="$NEW_VERSION" \
@@ -678,6 +733,7 @@ ORIGINAL_REGISTRY_SHA256="$ORIGINAL_REGISTRY_SHA256" \
 ORIGINAL_REGISTRY_DEV="$ORIGINAL_REGISTRY_DEV" \
 ORIGINAL_REGISTRY_INO="$ORIGINAL_REGISTRY_INO" \
 ENTRY_INDEX="$ENTRY_INDEX" \
+REPAIR_ENTRY_SHA256="$REPAIR_ENTRY_SHA256" \
 node -e "
   const fs = require('fs'), path = require('path'), crypto = require('crypto');
   const registryPath = process.env.INSTALL_REGISTRY;
@@ -718,6 +774,8 @@ node -e "
     console.error('the authority-selected registry entry is no longer structurally valid');
     process.exit(2);
   }
+  // A same-commit scoped repair changes the cache bytes only.
+  if (process.env.REPAIR_ENTRY_SHA256 && entry.gitCommitSha === process.env.MARKETPLACE_SHA) process.exit(0);
   entry.installPath = process.env.NEW_INSTALL_PATH;
   entry.version = process.env.NEW_VERSION;
   entry.lastUpdated = new Date().toISOString();
@@ -815,7 +873,9 @@ fi
 # D9: sweep every OTHER stale version directory under $CACHE_ROOT, not just
 # the one this run just swapped out — see `sweep_stale_cache_versions`'s own
 # definition near the top of this file for why.
-sweep_stale_cache_versions "$CACHE_ROOT" "$NEW_VERSION" "$RECORDED_INSTALL_BASENAME"
+if [ -z "$REPAIR_ENTRY_SHA256" ]; then
+  sweep_stale_cache_versions "$CACHE_ROOT" "$NEW_VERSION" "$RECORDED_INSTALL_BASENAME"
+fi
 
 # ─── 7. Done ─────────────────────────────────────────────────────────────
 echo ""

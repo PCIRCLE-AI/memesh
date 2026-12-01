@@ -39431,6 +39431,14 @@ var ConversationMessageActionSchema = external_exports.discriminatedUnion("actio
   external_exports.object({ action: external_exports.literal("status"), message_id: messageId.optional() }).strict()
 ]);
 var CONVERSATION_MESSAGE_INPUT_SCHEMA = { type: "object", ...external_exports.toJSONSchema(ConversationMessageActionSchema) };
+function discoverConversations(store) {
+  return store.discover().map(({ id, host, machine, online }) => ({
+    address: machine === store.machine ? id : id + "@" + machine,
+    host,
+    machine,
+    online
+  }));
+}
 async function executeConversationMessageAction(input2, context) {
   const action = ConversationMessageActionSchema.parse(input2);
   if (action.action !== "discover" && !(context.owner && action.action === "status") && !context.session) {
@@ -39440,7 +39448,7 @@ async function executeConversationMessageAction(input2, context) {
   try {
     switch (action.action) {
       case "discover":
-        return { conversations: store.discover().map(({ id, host, machine, online }) => ({ address: machine === store.machine ? id : `${id}@${machine}`, host, machine, online })) };
+        return { conversations: discoverConversations(store) };
       case "status":
         return { messages: store.status(context.owner ? void 0 : context.session, action.message_id) };
       case "read":

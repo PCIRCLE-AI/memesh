@@ -15,6 +15,7 @@ import { readInstallRecordState } from './install-id.js';
 import { isWritable, ownerWriteCommand, runOrSay, shellQuote } from './file-mode.js';
 import { whyFailed } from './safe-write.js';
 import { damagedDatabaseFix, diagnoseDatabaseFailure, isDamagedDatabaseError } from './database-diagnosis.js';
+import { CLAUDE_RELEASE_FILES } from './doctor-fixes.js';
 import { withoutFinalPeriod } from './sentence.js';
 import { AutoArchiveRecordUnreadable, readLastAutoArchiveRun } from './lifecycle.js';
 import { citationRulePath, citationRuleState } from './citation-rule.js';
@@ -1005,6 +1006,24 @@ function defaultMarketplaceHeadSha(host) {
         return null;
     }
 }
+function localClaudeReleaseFiles(version) {
+    if (!/^\d+\.\d+\.\d+$/.test(version))
+        return null;
+    const dir = path.join(pluginHostConfigRoot('claude-code'), 'plugins', 'marketplaces', 'pcircle-memesh');
+    const git = (...args) => execFileSync('git', ['-C', dir, ...args], { timeout: 1500, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+    try {
+        const origin = git('config', '--local', '--get', 'remote.origin.url').toString().trim();
+        if (!/^(?:https:\/\/github\.com\/|git@github\.com:)PCIRCLE-AI\/memesh(?:-llm-memory)?(?:\.git)?$/i.test(origin))
+            return null;
+        const commit = git('rev-parse', '--verify', 'refs/tags/v' + version + '^{commit}').toString().trim();
+        if (!/^[0-9a-f]{40}$/.test(commit))
+            return null;
+        return { commit, hashes: CLAUDE_RELEASE_FILES.map(file => createHash('sha256').update(git('show', commit + ':' + file)).digest('hex')) };
+    }
+    catch {
+        return null;
+    }
+}
 function readCodexInstallRevision(root, readFileSyncImpl) {
     const parsed = parseJsonFile(path.join(root, '.codex-marketplace-install.json'), readFileSyncImpl);
     if (!parsed.ok)
@@ -1111,7 +1130,7 @@ function defaultPluginCacheDiscovery(readFileSyncImpl, existsSyncImpl) {
     }
     return discovered;
 }
-function inspectPluginCacheCurrency(installChannel, pluginHost, packageRoot, installedPluginsPath, readFileSyncImpl, existsSyncImpl, marketplaceHeadShaImpl) {
+function inspectPluginCacheCurrency(installChannel, pluginHost, packageRoot, installedPluginsPath, readFileSyncImpl, existsSyncImpl, marketplaceHeadShaImpl, claudeReleaseFilesImpl) {
     if (installChannel !== 'plugin-marketplace')
         return null;
     const host = pluginHost === 'codex' ? 'codex' : 'claude-code';
@@ -1171,9 +1190,24 @@ function inspectPluginCacheCurrency(installChannel, pluginHost, packageRoot, ins
         }
     }
     const marketplaceSha = marketplaceHeadShaImpl(host);
+    const release = host === 'claude-code' && recordedVersion ? claudeReleaseFilesImpl(recordedVersion) : null;
     if (!installedSha || !marketplaceSha) {
         const missing = !installedSha ? installedMissing : `the ${hostLabel} marketplace snapshot has no readable commit`;
         return pluginCacheUnverifiable(host, missing);
+    }
+    if (release) {
+        const matches = CLAUDE_RELEASE_FILES.every((file, index) => {
+            try {
+                return createHash('sha256').update(readFileSyncImpl(path.join(packageRoot, file))).digest('hex') === release.hashes[index];
+            }
+            catch {
+                return false;
+            }
+        });
+        if (!matches || installedSha !== release.commit) {
+            return createCheck('plugin-cache', 'Claude Code cache differs from the local release tag', 'warn', 'The installed source record or runtime files differ from the local v' + recordedVersion + ' tag (' + release.commit.slice(0, 8) + ').', 'Run `memesh doctor --fix` to verify the official release and repair this Claude cache when its host is idle.', { params: { host: hostLabel } }, 'plugin-cache-refresh');
+        }
+        return createCheck('plugin-cache', 'Claude Code cache matches the local release tag', 'pass', 'The source record and checked runtime files match ' + release.commit.slice(0, 8) + '. Start a fresh Claude session to verify the loaded plugin.');
     }
     if (installedSha === marketplaceSha) {
         return createCheck('plugin-cache', `Plugin cache source record is current (${hostLabel})`, 'pass', `The plugin cache records marketplace commit ${marketplaceSha.slice(0, 8)}, which matches the current marketplace snapshot.`);
@@ -1187,7 +1221,10 @@ function inspectPluginCacheCurrency(installChannel, pluginHost, packageRoot, ins
     if (recordedVersion !== null && typeof runningVersion === 'string' && recordedVersion !== runningVersion) {
         return createCheck('plugin-cache', `Plugin cache source record is current (${hostLabel})`, 'warn', `${hostLabel}'s record says version ${recordedVersion} is installed from commit ${installedSha.slice(0, 8)}, but the plugin running here is ${runningVersion}: the cache and the record disagree.`, 'Run `memesh update --reinstall`: it puts the verified release back (source check, commit on main, pinned dependencies, read-back) and rewrites the record.', { code: 'plugin-cache.stale', params });
     }
-    return createCheck('plugin-cache', `Plugin cache source record is current (${hostLabel})`, 'pass', `The plugin cache records commit ${installedSha.slice(0, 8)}; the ${hostLabel} marketplace now records ${marketplaceSha.slice(0, 8)}. MeMesh has not checked whether this installation was built from a release. If you doubt this copy, run \`memesh update --reinstall\` to put it back through the release checks.`, undefined, { code: 'plugin-cache.behind-marketplace', params });
+    return {
+        ...createInfo('plugin-cache', `Plugin cache release source unverified (${hostLabel})`, `The plugin cache records commit ${installedSha.slice(0, 8)}; the ${hostLabel} marketplace now records ${marketplaceSha.slice(0, 8)}. MeMesh has not checked whether this installation was built from a release. If you doubt this copy, run \`memesh update --reinstall\` from that plugin's CLI to put it back through the release checks.`),
+        code: 'plugin-cache.behind-marketplace', params,
+    };
 }
 function isClaudeChannelCommand(command) {
     if (command === 'memesh-host-claude')
@@ -1578,7 +1615,7 @@ function summarizeOverallStatus(checks) {
     return 'PASS';
 }
 export async function runDoctor(options) {
-    const { packageRoot, packageVersion, probeHttp = false, httpBaseUrl = 'http://127.0.0.1:3737', platform = process.platform, envImpl = process.env, openDatabaseImpl = openDatabaseForDoctor, closeDatabaseImpl = closeDatabase, isDatabaseOpenImpl = isDatabaseOpen, getConfigPathImpl = getConfigPath, getUpdateCheckImpl = getUpdateCheck, getCurrentInstallChannelImpl = getCurrentInstallChannel, installedPluginsPathImpl, marketplaceHeadShaImpl = defaultMarketplaceHeadSha, pluginCacheDiscoveryImpl, getInstallChannelSupportImpl = getInstallChannelSupport, existsSyncImpl = fs.existsSync, readFileSyncImpl = fs.readFileSync, statSyncImpl = fs.statSync, fetchImpl = fetch, nativeBindingProbeImpl, resolveShellMemeshImpl = defaultResolveShellMemesh, probeMessageCapability = process.env.MEMESH_DOCTOR_PROBE_MESSAGE_CAPABILITY === '1', messageCapabilityProbeImpl = probeInstalledMessageCapability, } = options;
+    const { packageRoot, packageVersion, probeHttp = false, httpBaseUrl = 'http://127.0.0.1:3737', platform = process.platform, envImpl = process.env, openDatabaseImpl = openDatabaseForDoctor, closeDatabaseImpl = closeDatabase, isDatabaseOpenImpl = isDatabaseOpen, getConfigPathImpl = getConfigPath, getUpdateCheckImpl = getUpdateCheck, getCurrentInstallChannelImpl = getCurrentInstallChannel, installedPluginsPathImpl, marketplaceHeadShaImpl = defaultMarketplaceHeadSha, claudeReleaseFilesImpl = options.marketplaceHeadShaImpl ? () => null : localClaudeReleaseFiles, pluginCacheDiscoveryImpl, getInstallChannelSupportImpl = getInstallChannelSupport, existsSyncImpl = fs.existsSync, readFileSyncImpl = fs.readFileSync, statSyncImpl = fs.statSync, fetchImpl = fetch, nativeBindingProbeImpl, resolveShellMemeshImpl = defaultResolveShellMemesh, probeMessageCapability = process.env.MEMESH_DOCTOR_PROBE_MESSAGE_CAPABILITY === '1', messageCapabilityProbeImpl = probeInstalledMessageCapability, } = options;
     const wasDbOpenBeforeUs = isDatabaseOpenImpl();
     const safeCloseDatabaseImpl = wasDbOpenBeforeUs
         ? () => undefined
@@ -1759,7 +1796,7 @@ export async function runDoctor(options) {
     let claudePluginCacheDetected = pluginHost === 'claude-code';
     const hosts = detectHostsHere(existsSyncImpl, memeshDir());
     const wiring = inspectHookWiring(existsSyncImpl, readFileSyncImpl, memeshDir(), hosts, install, installedPluginsPathImpl, pluginHost);
-    const pluginCache = inspectPluginCacheCurrency(install, pluginHost, packageRoot, installedPluginsPathImpl, readFileSyncImpl, existsSyncImpl, marketplaceHeadShaImpl);
+    const pluginCache = inspectPluginCacheCurrency(install, pluginHost, packageRoot, installedPluginsPathImpl, readFileSyncImpl, existsSyncImpl, marketplaceHeadShaImpl, claudeReleaseFilesImpl);
     if (pluginCache)
         checks.push(pluginCache);
     if (install === 'npm-global') {
@@ -1772,7 +1809,7 @@ export async function runDoctor(options) {
                 claudePluginCacheDetected = true;
             const check = discovered.unverifiableReason
                 ? pluginCacheUnverifiable(discovered.host, discovered.unverifiableReason)
-                : inspectPluginCacheCurrency('plugin-marketplace', discovered.host, discovered.packageRoot, discovered.installedPluginsPath, readFileSyncImpl, existsSyncImpl, marketplaceHeadShaImpl);
+                : inspectPluginCacheCurrency('plugin-marketplace', discovered.host, discovered.packageRoot, discovered.installedPluginsPath, readFileSyncImpl, existsSyncImpl, marketplaceHeadShaImpl, claudeReleaseFilesImpl);
             if (check) {
                 const hostName = discovered.host;
                 const index = (discoveredCounts.get(discovered.host) ?? 0) + 1;

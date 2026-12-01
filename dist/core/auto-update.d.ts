@@ -221,6 +221,15 @@ export interface AutoUpdateDeps {
 }
 export declare const defaultExec: Exec;
 export declare function readRegistryTags(exec?: Exec): DistTags | null;
+export declare function verifyReleaseForPluginRepair(packageRoot: string, version: string): {
+    ok: true;
+    gitCommit: string;
+    releaseRoot: string;
+    cleanup: () => void;
+} | {
+    ok: false;
+    reason: string;
+};
 export declare function sweepWorkDirs(root: string, nowMs?: number): string[];
 export declare function stripMultilineStrings(toml: string): string;
 type CodexMarketplaceQuery = Pick<AutoUpdateDeps, 'exec' | 'env'>;

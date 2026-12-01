@@ -12,7 +12,7 @@ import { readConfig, updateConfig, } from '../../core/config.js';
 import { SESSION_LIMIT_MIN, SESSION_LIMIT_MAX } from '../../core/session-limit.js';
 import { AGENT_SCOPE_ID_MAX_LENGTH } from '../../core/agent-scope-id.js';
 import { BRIEFING_LEVELS } from '../../core/briefing-level.js';
-import { isDoctorFixPermissionError, removeRetiredConfigKeys, pluginHostFromDoctorCheck, refreshPluginCache } from '../../core/doctor-fixes.js';
+import { currentPluginCacheHost, isDoctorFixPermissionError, removeRetiredConfigKeys, startPluginCacheReinstall } from '../../core/doctor-fixes.js';
 import { computePatterns } from '../../core/patterns.js';
 import { computeAnalytics, computePmAnalytics } from '../../core/analytics.js';
 import { computeStats } from '../../core/stats.js';
@@ -392,13 +392,19 @@ app.get('/v1/health', (_req, res) => {
         }
     }
 });
+function dashboardDoctorReport(result) {
+    const checks = result.checks.map(check => (check.fixId === 'plugin-cache-refresh' && !currentPluginCacheHost(packageRoot, packageVersion, check)
+        ? { ...check, fixId: undefined }
+        : check));
+    return { ...result, checks };
+}
 app.get('/v1/doctor', (_req, res) => handleGet(res, async () => {
     const { runDoctor } = await import('../../core/doctor.js');
     const result = await runDoctor({
         packageRoot,
         packageVersion,
     });
-    return JSON.parse(redactUserPaths(JSON.stringify(redactTextValues(result))));
+    return JSON.parse(redactUserPaths(JSON.stringify(redactTextValues(dashboardDoctorReport(result)))));
 }));
 const DoctorFixBody = z.object({ id: z.string().min(1).max(100) }).strict();
 app.post('/v1/doctor/fix', (req, res) => handlePost(DoctorFixBody, req, res, async ({ id }) => {
@@ -414,9 +420,14 @@ app.post('/v1/doctor/fix', (req, res) => handlePost(DoctorFixBody, req, res, asy
             case 'config-retired-settings':
                 action = removeRetiredConfigKeys();
                 break;
-            case 'plugin-cache-refresh':
-                action = refreshPluginCache(packageRoot, pluginHostFromDoctorCheck(check));
+            case 'plugin-cache-refresh': {
+                const host = currentPluginCacheHost(packageRoot, packageVersion, check);
+                if (!host) {
+                    throw new HttpError(400, 'operation.failed', 'Run `memesh doctor` from the command line for this cache repair.');
+                }
+                action = startPluginCacheReinstall(packageRoot, host);
                 break;
+            }
             default:
                 throw new HttpError(400, 'operation.failed', 'This diagnostic must be repaired from the command line.');
         }
@@ -434,7 +445,7 @@ app.post('/v1/doctor/fix', (req, res) => handlePost(DoctorFixBody, req, res, asy
     return {
         action: safe(action),
         before: safe({ status: before.status, checks: [check] }),
-        after: safe(after),
+        after: safe(dashboardDoctorReport(after)),
         restartRequired: check.fixId === 'plugin-cache-refresh',
     };
 }, { errorStatus: 500, errorCode: 'server.internal' }));
