@@ -1,10 +1,19 @@
-import { describe, expect, it, vi } from 'vitest';
+import path from 'node:path';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { sshPairTransport } from '../../src/network/command.js';
 import { PairTransportUncertainError, acceptPairRequest, pairNetwork, PAIR_PROTOCOL, type PairOperations, type PairPublicStatus, type PairResponse, type PairTransport } from '../../src/network/pairing.js';
 import type { JoinedStatus, NetworkStatus } from '../../src/network/operations.js';
 import type { NetworkContext } from '../../src/network/types.js';
+import { makeHome, removeTree } from './helpers.js';
 
-const ctx = { dataDir: '/tmp/pair-data', dbPath: '/tmp/pair-data/knowledge-graph.db', bridgeEntry: '/tmp/bridge.js', assetsDir: '/tmp' } satisfies NetworkContext;
+const dataDir = makeHome('mn-pair-');
+afterAll(() => removeTree(dataDir));
+const ctx = {
+  dataDir,
+  dbPath: path.join(dataDir, 'knowledge-graph.db'),
+  bridgeEntry: path.join(dataDir, 'bridge.js'),
+  assetsDir: dataDir,
+} satisfies NetworkContext;
 const owner = { joined: true, network_id: 'a'.repeat(32), machine_id: 'owner-id', machine_name: 'owner', person: 'alex', role: 'owner', relay: 'https://relay.example/', roster_version: 2,
   members: [{ machine_id: 'owner-id', name: 'owner', person: 'alex', joined_at: '2026-01-01T00:00:00.000Z' }, { machine_id: 'peer-id', name: 'peer', person: 'blair', joined_at: '2026-01-01T00:00:00.000Z' }], bridge: { running: true, unresponsive: false } } as unknown as JoinedStatus;
 const empty = { joined: false } as const;
