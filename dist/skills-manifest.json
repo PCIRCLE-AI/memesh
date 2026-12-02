@@ -258,8 +258,8 @@
     },
     {
       "path": "scripts/hooks/_shared.js",
-      "sha256": "764725c8b4770ae4475915e9ca7e08d38368827fd6c858a7215964b1e5a1dabc",
-      "bytes": 127586
+      "sha256": "43618b59cdc3d627fee3cac91cc6b61fdcdcee0835105e40d663453aa54027f6",
+      "bytes": 128034
     },
     {
       "path": "scripts/hooks/_stop-notes.js",
