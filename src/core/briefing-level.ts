@@ -142,7 +142,7 @@ function truncateToSerializedBound(codePoints: string[]): string {
   return JSON.stringify(`${codePoints.slice(0, kept).join('')}…`);
 }
 
-function describeInvalidValue(value: unknown): string {
+export function describeInvalidValue(value: unknown): string {
   if (typeof value === 'string') {
     if (value.length <= INVALID_VALUE_SERIALIZED_MAX) {
       // Cheap regardless: at most 100 raw units, so JSON.stringify-ing it

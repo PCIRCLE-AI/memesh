@@ -11,6 +11,7 @@ export declare function openInitialisedDatabase(resolvedPath: string, opts?: {
 }, mode?: {
     immutableFile?: string;
     readOnly?: boolean;
+    checkReadable?: boolean;
 }): MemeshDatabase;
 export declare function reindexFts(database?: MemeshDatabase): {
     entities: number;

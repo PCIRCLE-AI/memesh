@@ -3,6 +3,7 @@ import path from 'path';
 import { randomBytes } from 'crypto';
 import { memeshDir } from './paths.js';
 import { removeGroupAndOtherAccess } from './file-mode.js';
+import { CONFIG_FILE_MAX_BYTES, readConfigDocument } from './config-document.js';
 export { SESSION_LIMIT_MIN, SESSION_LIMIT_MAX, isSessionLimitInRange } from './session-limit.js';
 const CONFIG_KEYS = ['autoCapture', 'sessionLimit', 'autoUpdate', 'updateCheck', 'promptRecall', 'setupCompleted', 'briefing'];
 export const RETIRED_CONFIG_KEYS = [
@@ -14,6 +15,7 @@ export const RETIRED_CONFIG_KEYS = [
 ];
 const PRIVATE_DIR_MODE = 0o700;
 const PRIVATE_FILE_MODE = 0o600;
+export { CONFIG_FILE_MAX_BYTES } from './config-document.js';
 function configDir() {
     return memeshDir();
 }
@@ -38,7 +40,10 @@ function readRawConfigResult() {
     if (!fs.existsSync(p))
         return { raw: {}, state: 'absent' };
     try {
-        const parsed = JSON.parse(fs.readFileSync(p, 'utf8'));
+        const document = readConfigDocument(p);
+        if (document.kind === 'too_large')
+            throw new Error(`config file exceeds the ${CONFIG_FILE_MAX_BYTES}-byte limit`);
+        const parsed = JSON.parse(document.text);
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
             throw new Error('top-level JSON value is not an object');
         }
@@ -53,9 +58,8 @@ function selectConfig(raw) {
     const config = {};
     if (typeof raw.autoCapture === 'boolean')
         config.autoCapture = raw.autoCapture;
-    if (typeof raw.sessionLimit === 'number' && Number.isFinite(raw.sessionLimit)) {
+    if (raw.sessionLimit !== undefined)
         config.sessionLimit = raw.sessionLimit;
-    }
     if (raw.autoUpdate === 'off' ||
         raw.autoUpdate === 'patch' ||
         raw.autoUpdate === 'minor' ||
@@ -84,6 +88,10 @@ export function readConfig() {
     return readConfigResult().config;
 }
 function writeRawConfig(raw) {
+    const serialized = JSON.stringify(raw, null, 2);
+    if (Buffer.byteLength(serialized) > CONFIG_FILE_MAX_BYTES) {
+        throw new Error(`Updated config would exceed the ${CONFIG_FILE_MAX_BYTES}-byte limit; the file was not changed.`);
+    }
     const dir = configDir();
     const p = configFilePath();
     fs.mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
@@ -107,7 +115,7 @@ function writeRawConfig(raw) {
     }
     const temp = `${target}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
     try {
-        fs.writeFileSync(temp, JSON.stringify(raw, null, 2), { flag: 'wx', mode });
+        fs.writeFileSync(temp, serialized, { flag: 'wx', mode });
         fs.renameSync(temp, target);
     }
     finally {

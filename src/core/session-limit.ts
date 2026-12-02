@@ -9,12 +9,7 @@
 // differs from what was given, the same split `briefing-level.ts` uses for
 // `briefing`.
 //
-// A runtime leaf with NO imports (same constraint as briefing-level.ts,
-// paths.ts): scripts/generate-hook-core.mjs copies it verbatim next to the
-// hooks, because a hook cannot import this file directly — `core/config.ts`,
-// which owns the stored `sessionLimit` field, is not itself a zero-import
-// leaf (it touches `fs`/`paths.ts`), so neither it nor anything importing it
-// can be copied. This module holds only the parts that ARE leaf-safe.
+import { describeInvalidValue } from './briefing-level.js';
 
 export const SESSION_LIMIT_MIN = 1;
 export const SESSION_LIMIT_MAX = 100;
@@ -109,13 +104,15 @@ export function resolveSessionLimit(envRaw: string | undefined, configValue: unk
     });
     if (kind === 'above') return { value: SESSION_LIMIT_MAX, effectiveSource: 'env', adjustments };
   }
-  if (typeof configValue === 'number') {
-    const kind = classify(configValue);
-    if (kind === 'valid') return { value: configValue, effectiveSource: 'config', adjustments };
+  if (configValue !== undefined) {
+    const numeric = typeof configValue === 'number' ? configValue : NaN;
+    const kind = classify(numeric);
+    if (kind === 'valid') return { value: numeric, effectiveSource: 'config', adjustments };
+    const displayValue = typeof configValue === 'number' ? String(configValue) : describeInvalidValue(configValue);
     adjustments.push({
       source: 'config',
-      raw: String(configValue),
-      displayValue: String(configValue),
+      raw: displayValue,
+      displayValue,
       cause: causeText(kind),
       shortCause: shortCauseText(kind),
     });

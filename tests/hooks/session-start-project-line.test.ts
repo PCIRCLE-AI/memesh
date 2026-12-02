@@ -183,6 +183,14 @@ describe('the project line', () => {
     expect(out.context).not.toContain('MeMesh messaging address:');
   });
 
+  it.skipIf(process.platform === 'win32')('renders a filesystem-derived C1/bidi project label safely in the real SessionStart hook (#465)', () => {
+    const dir = path.join(root, 'safe\u009b-label\u202e'); fs.mkdirSync(dir);
+    const out = runHook({ cwd: dir });
+    expect(out.context.startsWith(lineFor(dir))).toBe(true);
+    expect(out.context).not.toMatch(/[\u009b\u202e]/);
+    expect(out.context).toContain('safe -label ~');
+  });
+
   // The index-failure heading names the project by its label, as a JSON string literal like every other line here.
   // A double quote, a backslash and a newline in the name: not a valid Windows directory name.
   it.skipIf(process.platform === 'win32')('keeps the index-failure heading one line and exact for a name that could break it', () => {

@@ -1,5 +1,6 @@
 export const AGENT_SCOPE_ID_MAX_LENGTH = 200;
 export const HOST_CONFIG_MAX_BYTES = 64 * 1024;
+const UNSAFE_SCOPE_CONTROL = /[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/;
 export function canonicalAgentScopeId(value) {
     return value.normalize('NFC').trim();
 }
@@ -19,12 +20,15 @@ export function lastPathSegment(value) {
     return last;
 }
 export function agentScopeIdRejection(field, value) {
-    if (!isFilesystemPathScopeId(value))
-        return null;
-    const suggestion = lastPathSegment(value);
-    const example = suggestion === null ? 'reviewer-agent' : suggestion;
-    return `${field} must be a stable identifier, not a filesystem path (received ${JSON.stringify(canonicalAgentScopeId(value))}). `
-        + `Use the name on its own, for example ${JSON.stringify(example)}.`;
+    if (UNSAFE_SCOPE_CONTROL.test(value))
+        return `${field} must not contain control or bidirectional-format characters.`;
+    if (isFilesystemPathScopeId(value)) {
+        const suggestion = lastPathSegment(value);
+        const example = suggestion === null ? 'reviewer-agent' : suggestion;
+        return `${field} must be a stable identifier, not a filesystem path (received ${JSON.stringify(canonicalAgentScopeId(value))}). `
+            + `Use the name on its own, for example ${JSON.stringify(example)}.`;
+    }
+    return null;
 }
 export function sessionIdRejection(field, value) {
     const path = agentScopeIdRejection(field, value);

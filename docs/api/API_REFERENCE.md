@@ -689,6 +689,11 @@ name already in the graph) rather than being created from nothing.
 import left as they were (see **Archived memories** above). It is not part of
 `imported`, `skipped` or `appended`.
 
+`archived_imported` counts imported memories that arrived archived.
+`dropped_metadata` counts metadata fields omitted because they are outside
+the import allow-list (`not_importable`), failed validation (`invalid`), or
+would replace metadata protected on an existing memory (`existing_entity`).
+
 `skipped_relations` names each link the restore could not rebuild, as
 `from -type-> to`. It is reported but is **not** an error and does not fail the
 command: every bundle narrowed by `--tag`, `--namespace` or `--limit` has
@@ -1228,9 +1233,9 @@ Capability diagnosis belongs to `GET /v1/doctor`, not this response.
 `sessionLimit` (#431) — a whole number from 1 to 100, the top-N recent
 memories the SessionStart hook injects. `POST /v1/config` rejects anything
 outside 1-100 with `400`; `memesh config set sessionLimit` rejects it too,
-exiting 1. `GET /v1/config` does not re-check a stored value — it is a
-number an older/newer memesh, or a hand-edited config.json, could have left
-outside 1-100 — so it simply returns the stored number, unfiltered.
+exiting 1. `GET /v1/config` returns the stored JSON value, including a
+mistyped value such as `"50"`. Use `memesh config list` to see the effective
+limit and why it was chosen.
 
 The SessionStart hook resolves what it actually uses: above 100, it uses
 100; below 1, or not a whole number, it falls back to the default of 10

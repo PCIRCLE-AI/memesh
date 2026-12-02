@@ -7,6 +7,7 @@ import os from 'os';
 import path from 'path';
 import { MemeshDatabase } from '../../src/storage/sqlite.js';
 import { noteDirId } from '../../src/core/note-dirs.js';
+import { SKIP_REASONS } from '../../src/core/capture-liveness.js';
 import { removeTempDir } from '../helpers/temp-dir.js';
 import { canDenyReads } from '../helpers/permissions.js';
 import { readFileSnapshot } from '../helpers/fs-snapshot.js';
@@ -334,7 +335,7 @@ describe('Stop note ingestion', () => {
   // #506: the note ingest opened the database with its 30 s lock wait, so a
   // Stop that ingested a changed note while another process held the write
   // lock took about 19 s against a 10 s hook limit. It must give up within the
-  // hook's own wait, record an error, and ingest the note on the next Stop.
+  // hook's own wait, record the lock skip, and ingest the note on the next Stop.
   it('#506 a held write lock does not hold the Stop past its 10 s limit, and the note is ingested next time', () => {
     fs.mkdirSync(memoryDir);
     fs.writeFileSync(path.join(memoryDir, 'a.md'), '---\nname: hook_note_a\ndescription: Hook alpha\nmetadata:\n  type: project\n---\n\nalpha body\n');
@@ -354,7 +355,7 @@ describe('Stop note ingestion', () => {
     }
     expect(locked.signal, `killed at the hook limit; stderr: ${locked.stderr.slice(0, 300)}`).toBeNull();
     expect(locked.status).toBe(0);
-    expect(outcomes('note-ingest').at(-1)).toMatchObject({ outcome: 'error' });
+    expect(outcomes('note-ingest').at(-1)).toMatchObject({ outcome: 'skipped', reason: SKIP_REASONS.noteIngestLocked });
 
     append(reads(1));
     expect(run().status).toBe(0);

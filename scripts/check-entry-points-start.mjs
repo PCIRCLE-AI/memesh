@@ -87,6 +87,8 @@ export function findUnresolvedPlaceholders(rootDir) {
     // Plugin-loader-only: CLAUDE_PLUGIN_ROOT is always defined when this file
     // is read.
     'hooks/hooks.json': { CLAUDE_PLUGIN_ROOT: rootDir },
+    '.claude-plugin/mcp.json': { CLAUDE_PLUGIN_ROOT: rootDir },
+    '.codex-plugin/mcp.json': {},
     // Also reachable project-scoped, with no plugin loader in the picture —
     // nothing substitutes CLAUDE_PLUGIN_ROOT there.
     '.mcp.json': {},

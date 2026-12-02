@@ -9,6 +9,7 @@ import { expectPrivateDir, expectPrivateFile, windowsAclFixture } from '../helpe
 import { makeWindowsPathsPrivate } from '../../src/core/windows-permissions.js';
 import { MemeshDatabase as Database } from '../../src/storage/sqlite.js';
 // The cap the hook itself imports — a literal here would drift from it.
+import { SKIP_REASONS, parseHookOutcomes } from '../../src/core/capture-liveness.js';
 import { TOPOLOGY_CANDIDATE_CAP } from '../../src/core/work-topology.js';
 import { removeTempDir } from '../helpers/temp-dir.js';
 import { recallListName } from '../../scripts/hooks/_stop-notes.js';
@@ -1571,6 +1572,21 @@ syncBuiltinESMExports();
       fs.rmSync(cfgDir, { recursive: true, force: true });
     });
 
+    it('B4b: an oversized config records the bounded-read reason via the real hook', () => {
+      seedEverySection();
+      const cfgDir = path.join(testDir, '.memesh-config-oversized');
+      fs.mkdirSync(cfgDir, { recursive: true });
+      fs.writeFileSync(path.join(cfgDir, 'config.json'), Buffer.alloc(64 * 1024 + 1, 0x20));
+      runHook({ cwd: PROJECT_CWD }, { ...NO_LEVEL_SETTING, MEMESH_DIR: cfgDir });
+
+      const outcomesPath = path.join(path.dirname(dbPath), 'hook-outcomes.jsonl');
+      const lines = fs.readFileSync(outcomesPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      const record = lines.find((r) => typeof r.reason === 'string' && r.reason.startsWith('config:'));
+      expect(record, 'an oversized config outcome record must exist').toBeTruthy();
+      expect(record.reason).toContain('exceeds the 65536-byte limit');
+      fs.rmSync(cfgDir, { recursive: true, force: true });
+    });
+
     it('B4b: {"nested":{"briefing":"full"}} is a valid object — no malformed-config reason, briefing stays "not set"', () => {
       seedEverySection();
       const cfgDir = path.join(testDir, '.memesh-config-nested');
@@ -1715,10 +1731,10 @@ syncBuiltinESMExports();
       expect(records[0].reason).toBe('session-limit: config value 500 above max 100, using 100');
     });
 
-    it('a stored sessionLimit below the min (0) is recorded, falling back to the default 10', () => {
+    it.each([[0, '0 below min 1'], ['50', '"50" not a whole number']])('records an invalid stored sessionLimit %j and falls back to 10', (value, reason) => {
       const cfgDir = path.join(testDir, '.memesh-config-sessionlimit-below');
       fs.mkdirSync(cfgDir, { recursive: true });
-      fs.writeFileSync(path.join(cfgDir, 'config.json'), JSON.stringify({ sessionLimit: 0 }));
+      fs.writeFileSync(path.join(cfgDir, 'config.json'), JSON.stringify({ sessionLimit: value }));
       const run = spawnSync('node', [path.resolve('scripts/hooks/session-start.js')], {
         input: JSON.stringify({ cwd: '/tmp/sessionlimit-431-below' }),
         env: { ...process.env, MEMESH_DB_PATH: dbPath, MEMESH_DIR: cfgDir, MEMESH_BRIEFING: undefined, MEMESH_SESSION_LIMIT: undefined },
@@ -1730,7 +1746,8 @@ syncBuiltinESMExports();
         .trim().split('\n').map((l) => JSON.parse(l));
       const records = outcomes.filter((r) => typeof r.reason === 'string' && r.reason.startsWith('session-limit:'));
       expect(records).toHaveLength(1);
-      expect(records[0].reason).toBe('session-limit: config value 0 below min 1, using 10');
+      expect(records[0].reason).toBe(`session-limit: config value ${reason}, using 10`);
+      expect(run.stderr.split('\n').filter(line => line.includes('config sessionLimit'))).toHaveLength(1);
     });
 
     it('a valid stored sessionLimit (25) records nothing — no adjustment happened', () => {
@@ -1979,7 +1996,9 @@ syncBuiltinESMExports();
     expect(run.signal, `killed at the hook limit; stderr: ${run.stderr.slice(0, 300)}`).toBeNull();
     expect(run.status).toBe(0);
     expect(JSON.parse(run.stdout.trim()).systemMessage).toContain('MeMesh ready');
-    expect(run.stderr).toMatch(/noise-compression: .*locked/);
+    expect(run.stderr).not.toContain('noise-compression:');
+    const outcomes = parseHookOutcomes(fs.readFileSync(path.join(testDir, 'hook-outcomes.jsonl'), 'utf8'));
+    expect(outcomes.hooks['session-start']).toContainEqual(expect.objectContaining({ outcome: 'skipped', reason: SKIP_REASONS.noiseMaintenanceLocked }));
     expect(due).toBeUndefined();
   }, 30_000);
 
@@ -2010,7 +2029,9 @@ syncBuiltinESMExports();
     }
     expect(run.signal, `killed at the hook limit; stderr: ${run.stderr.slice(0, 300)}`).toBeNull();
     expect(run.status).toBe(0);
-    expect(run.stderr).toMatch(/noise-compression: .*locked/);
+    expect(run.stderr).not.toContain('noise-compression:');
+    const outcomes = parseHookOutcomes(fs.readFileSync(path.join(testDir, 'hook-outcomes.jsonl'), 'utf8'));
+    expect(outcomes.hooks['session-start']).toContainEqual(expect.objectContaining({ outcome: 'skipped', reason: SKIP_REASONS.noiseMaintenanceLocked }));
     expect(run.stderr).not.toContain('deferred');
   }, 30_000);
 });

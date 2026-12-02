@@ -10,6 +10,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { removeTempDir } from '../helpers/temp-dir.js';
+import { makeMachine } from '../helpers/cli-machine.js';
 import { getProjectName } from '../../src/core/paths.js';
 import { isPromptAbort } from '../../src/transports/cli/cli.js';
 
@@ -58,6 +59,29 @@ function runCli(args: string[], home: string): { stdout: string; stderr: string;
     env: { ...process.env, HOME: home, USERPROFILE: home },
   });
   return { stdout: r.stdout ?? '', stderr: r.stderr ?? '', exitCode: r.status ?? 1 };
+}
+
+// Wait for the prompt before sending a key. macOS runners ship Expect.
+const terminalTest = it.skipIf(!fs.existsSync('/usr/bin/expect'));
+function atConfirmation(args: string[], answer: string, env: NodeJS.ProcessEnv, cwd: string) {
+  const script = String.raw`
+    set timeout 8
+    spawn -noecho {*}[lrange $argv 1 end]
+    expect {
+      -exact {[y/N] } {}
+      eof { exit 125 }
+      timeout { exit 124 }
+    }
+    if {[lindex $argv 0] eq "EOF"} { send -- "\004" } else { send -- "[lindex $argv 0]\r" }
+    expect {
+      eof {}
+      timeout { exit 124 }
+    }
+    exit [lindex [wait] 3]
+  `;
+  return spawnSync('/usr/bin/expect', ['-f', '-', answer, process.execPath, CLI_PATH, ...args], {
+    input: script, env, cwd, encoding: 'utf8', timeout: 15_000,
+  });
 }
 
 /** The SessionStart hook's own injected-context string, against a real HOME. */
@@ -130,6 +154,27 @@ describe('memesh import --trust (#407)', () => {
     fs.rmSync(seedHome, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
+  terminalTest.each(['y', 'n', 'EOF'])('answers %s at the real import confirmation', (answer) => {
+    const r = atConfirmation(['import', bundlePath, '--trust'], answer, { ...process.env, HOME: home, USERPROFILE: home }, PROJECT_CWD);
+    expect(r.status, r.stdout + r.stderr).toBe(answer === 'y' ? 0 : 1);
+    expect(r.stdout).toContain(answer === 'y' ? 'Trusted: 1' : 'nothing was written');
+    expect(recallEntities(home, MEMORY_NAME)).toHaveLength(answer === 'y' ? 1 : 0);
+  });
+
+  terminalTest.each(['setup', 'doctor'])('handles EOF at the real %s confirmation', (command) => {
+    const machine = makeMachine({ MEMESH_SKIP_POST_INSTALL_JOURNEY: '1' });
+    try {
+      machine.fake('claude', 'exit 1');
+      const r = atConfirmation(command === 'doctor' ? [command, '--fix'] : [command], 'EOF', machine.env, machine.cwd);
+      expect(r.stdout, r.stderr).toContain('Input closed');
+      expect(r.stdout).not.toContain('AbortError');
+      expect(r.status).not.toBeNull();
+      expect(machine.calls()).not.toContain('claude mcp add');
+    } finally {
+      machine.cleanup();
+    }
+  });
+
   afterEach(() => {
     removeTempDir(home);
   });
@@ -184,10 +229,11 @@ describe('memesh import --trust (#407)', () => {
     expect(rerun.stdout).toContain('Trusted: 1');
   });
 
-  it('omits the overwrite suggestion and names the count when the file also names a memory that already exists (skip)', () => {
+  it.each([false, true])('omits overwrite advice when skip preserves a local memory (restore archived: %s)', (restoreArchived) => {
     // A local memory the bundle ALSO names: --merge overwrite would replace
     // it, and it was never touched by this import (skipped, not imported).
     expect(runCli(['remember', '--name', 'already-here', '--type', 'note', '--obs', 'LOCAL TEXT'], home).exitCode).toBe(0);
+    if (restoreArchived) expect(runCli(['forget', '--name', 'already-here'], home).exitCode).toBe(0);
     const mixedBundle = path.join(home, 'mixed-skip.json');
     fs.writeFileSync(mixedBundle, JSON.stringify({
       version: '3.1.0', exported_at: '2026-09-26T00:00:00.000Z', entity_count: 2,
@@ -197,7 +243,7 @@ describe('memesh import --trust (#407)', () => {
       ],
     }));
 
-    const r = runCli(['import', mixedBundle, '--merge', 'skip'], home);
+    const r = runCli(['import', mixedBundle, '--merge', 'skip', ...(restoreArchived ? ['--restore-archived'] : [])], home);
     expect(r.exitCode, r.stderr).toBe(0);
     expect(r.stdout).toContain('1 memory imported as untrusted');
     expect(r.stdout).not.toContain('run: memesh import');
@@ -312,5 +358,35 @@ describe('memesh import --trust (#407)', () => {
     const r = runCli(['import', emptyBundle], home);
     expect(r.exitCode, r.stderr).toBe(0);
     expect(r.stdout).not.toContain('imported as untrusted');
+  });
+
+  it('prints one bounded metadata-omission summary on stderr', () => {
+    const bundle = path.join(home, 'metadata-left-out.json');
+    fs.writeFileSync(bundle, JSON.stringify({
+      version: '3.1.0', exported_at: new Date().toISOString(), entity_count: 1,
+      entities: [{
+        name: 'metadata-left-out', type: 'note', namespace: 'personal', observations: [], tags: [], relations: [],
+        metadata: { unknown_from_newer_build: 'x', signal_score: 2 },
+      }],
+    }));
+
+    const r = runCli(['import', bundle], home);
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(r.stderr).toContain('Note: metadata left out (1 not importable, 1 invalid).');
+    expect(r.stderr).not.toContain('unknown_from_newer_build');
+  });
+
+  it('does not suggest --trust for a bundle row that is itself archived', () => {
+    const bundle = path.join(home, 'archived-in-backup.json');
+    fs.writeFileSync(bundle, JSON.stringify({
+      version: '3.1.0', exported_at: new Date().toISOString(), entity_count: 1,
+      entities: [{ name: 'archived-in-backup', type: 'note', namespace: 'personal', observations: [], tags: [], relations: [], status: 'archived' }],
+    }));
+
+    const r = runCli(['import', bundle], home);
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(r.stdout).toContain('Imported archived and untrusted: 1 memory.');
+    expect(r.stdout).not.toContain('recall works');
+    expect(r.stdout).not.toContain('run: memesh import');
   });
 });

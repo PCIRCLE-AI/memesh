@@ -3,6 +3,7 @@ import path from 'path';
 import { randomBytes } from 'crypto';
 import { memeshDir } from './paths.js';
 import { removeGroupAndOtherAccess } from './file-mode.js';
+import { CONFIG_FILE_MAX_BYTES, readConfigDocument } from './config-document.js';
 // #431 — the sessionLimit range, the integer check and the effective-value
 // resolver live in the zero-import leaf below (mirrored verbatim for the
 // hooks by scripts/generate-hook-core.mjs); this file is not itself a leaf
@@ -16,7 +17,7 @@ export interface MeMeshConfig {
    * `core/session-limit.ts` for the range and what an out-of-range stored
    * value resolves to. Enforced on write only; a read passes it through
    * unfiltered, like `briefing` below. */
-  sessionLimit?: number;
+  sessionLimit?: unknown;
   autoUpdate?: 'off' | 'patch' | 'minor' | 'major';
   /** false = "never ask again": no first-use update notice, no refresh spawn. Default true. */
   updateCheck?: boolean;
@@ -56,6 +57,7 @@ type RawConfig = Record<string, unknown>;
 
 const PRIVATE_DIR_MODE = 0o700;
 const PRIVATE_FILE_MODE = 0o600;
+export { CONFIG_FILE_MAX_BYTES } from './config-document.js';
 
 function configDir(): string {
   return memeshDir();
@@ -97,7 +99,9 @@ function readRawConfigResult(): RawConfigReadResult {
   const p = configFilePath();
   if (!fs.existsSync(p)) return { raw: {}, state: 'absent' };
   try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(p, 'utf8'));
+    const document = readConfigDocument(p);
+    if (document.kind === 'too_large') throw new Error(`config file exceeds the ${CONFIG_FILE_MAX_BYTES}-byte limit`);
+    const parsed: unknown = JSON.parse(document.text);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('top-level JSON value is not an object');
     }
@@ -111,9 +115,7 @@ function readRawConfigResult(): RawConfigReadResult {
 function selectConfig(raw: RawConfig): MeMeshConfig {
   const config: MeMeshConfig = {};
   if (typeof raw.autoCapture === 'boolean') config.autoCapture = raw.autoCapture;
-  if (typeof raw.sessionLimit === 'number' && Number.isFinite(raw.sessionLimit)) {
-    config.sessionLimit = raw.sessionLimit;
-  }
+  if (raw.sessionLimit !== undefined) config.sessionLimit = raw.sessionLimit;
   if (
     raw.autoUpdate === 'off' ||
     raw.autoUpdate === 'patch' ||
@@ -160,6 +162,10 @@ export function readConfig(): MeMeshConfig {
 }
 
 function writeRawConfig(raw: RawConfig): void {
+  const serialized = JSON.stringify(raw, null, 2);
+  if (Buffer.byteLength(serialized) > CONFIG_FILE_MAX_BYTES) {
+    throw new Error(`Updated config would exceed the ${CONFIG_FILE_MAX_BYTES}-byte limit; the file was not changed.`);
+  }
   const dir = configDir();
   const p = configFilePath();
   fs.mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
@@ -183,7 +189,7 @@ function writeRawConfig(raw: RawConfig): void {
   }
   const temp = `${target}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
   try {
-    fs.writeFileSync(temp, JSON.stringify(raw, null, 2), { flag: 'wx', mode });
+    fs.writeFileSync(temp, serialized, { flag: 'wx', mode });
     fs.renameSync(temp, target);
   } finally {
     if (fs.existsSync(temp)) fs.unlinkSync(temp);

@@ -33,6 +33,7 @@ import {
   matchingGuards,
   guardWarningLines,
   recordGuardFires,
+  hookCaughtReason,
   hookErrorReason,
   SKIP_REASONS,
   SESSION_SNAPSHOT_TYPES,
@@ -293,7 +294,7 @@ function recallFile(data, batch) {
       // A guard whose stored pattern no longer compiles is recorded, not
       // skipped in silence — the same record guard-check.js leaves (#523).
       guardMatches = matchingGuards(loadActiveGuards(db, toolName), toolName, guardHaystack, (guard, err) =>
-        record('error', `guard pattern does not compile: ${hookErrorReason(err)}`, `lesson:${guard.lessonId}`));
+        record('error', `guard skipped: ${hookCaughtReason(err)}`, `lesson:${guard.lessonId}`));
 
       // Recall pass — throttled, project-scoped.
       if (!throttled) {

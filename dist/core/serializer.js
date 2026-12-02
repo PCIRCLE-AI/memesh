@@ -44,6 +44,12 @@ export const AUTHORITY_METADATA_KEYS = new Set([
     'trust',
     'provenance',
 ]);
+const FRESH_VALIDATED_METADATA_KEYS = new Set([
+    'forgotten_observation_hashes',
+    'pin',
+    'signal_score',
+    'replaced_history',
+]);
 const FORGOTTEN_HASH_RE = /^[a-f0-9]{64}$/;
 const MAX_IMPORTED_FORGOTTEN_HASHES = 1000;
 function validateFreshForgottenHashes(value) {
@@ -98,8 +104,16 @@ function buildImportedMetadata(existingMetadata, args) {
     const bundled = (args.bundled ?? {});
     const bundledSafe = {};
     for (const [key, value] of Object.entries(bundled)) {
-        if (IMPORTABLE_METADATA_KEYS.has(key))
+        if (IMPORTABLE_METADATA_KEYS.has(key)) {
             bundledSafe[key] = redactTextValues(value);
+        }
+        else if (FRESH_VALIDATED_METADATA_KEYS.has(key)) {
+            if (!args.isNewEntity)
+                args.onMetadataDropped('existing_entity');
+        }
+        else {
+            args.onMetadataDropped('not_importable');
+        }
     }
     const freshForgottenHashes = args.isNewEntity
         ? validateFreshForgottenHashes(bundled.forgotten_observation_hashes)
@@ -114,6 +128,14 @@ function buildImportedMetadata(existingMetadata, args) {
         : null;
     if (freshReplacedHistory && !freshReplacedHistorySafe)
         args.onHistoryDropped();
+    if (args.isNewEntity && Object.hasOwn(bundled, 'forgotten_observation_hashes') && !freshForgottenHashes)
+        args.onMetadataDropped('invalid');
+    if (args.isNewEntity && Object.hasOwn(bundled, 'pin') && !freshPin)
+        args.onMetadataDropped('invalid');
+    if (args.isNewEntity && Object.hasOwn(bundled, 'signal_score') && freshSignalScore === null)
+        args.onMetadataDropped('invalid');
+    if (args.isNewEntity && Object.hasOwn(bundled, 'replaced_history') && !freshReplacedHistorySafe)
+        args.onMetadataDropped('invalid');
     const preserveTrust = args.trust && !args.isNewEntity && args.mergeStrategy === 'append';
     return {
         ...(existingMetadata ?? {}),
@@ -272,6 +294,8 @@ export function importMemories(args, options) {
     let keptArchived = 0;
     let restored = 0;
     let trusted = 0;
+    let archivedImported = 0;
+    let droppedMetadata = { not_importable: 0, invalid: 0, existing_entity: 0 };
     const errors = [];
     const skippedRelations = [];
     const setCreatedAt = db.prepare('UPDATE entities SET created_at = ? WHERE name = ?');
@@ -283,6 +307,7 @@ export function importMemories(args, options) {
             continue;
         }
         try {
+            const nextDroppedMetadata = { ...droppedMetadata };
             const outcome = db.transaction(() => {
                 const existing = kg.getEntity(entity.name);
                 const bundledTitle = entity.title;
@@ -295,8 +320,9 @@ export function importMemories(args, options) {
                     to: rel.to,
                     type: rel.type,
                 }));
-                const rowTrust = trust
-                    || (ownBackup && entity.metadata?.trust !== 'untrusted');
+                const archivedInBundle = !existing && entity.status === 'archived';
+                const rowTrust = !archivedInBundle && (trust
+                    || (ownBackup && entity.metadata?.trust !== 'untrusted'));
                 const importedMetadata = buildImportedMetadata(existing?.metadata, {
                     bundled: entity.metadata,
                     exportedAt: args.data.exported_at,
@@ -305,6 +331,7 @@ export function importMemories(args, options) {
                     isNewEntity: !existing,
                     trust: rowTrust,
                     onHistoryDropped: () => errors.push(`${entity.name}: imported without its replaced_history, which no longer fits its size limits once credentials in it are redacted`),
+                    onMetadataDropped: (reason) => { nextDroppedMetadata[reason]++; },
                 });
                 if (existing) {
                     delete importedMetadata.previous_namespace;
@@ -381,7 +408,7 @@ export function importMemories(args, options) {
                     if (bundledMs !== null) {
                         setCreatedAt.run(new Date(bundledMs).toISOString().replace('T', ' ').slice(0, 19), entity.name);
                     }
-                    if (entity.status === 'archived') {
+                    if (archivedInBundle) {
                         kg.archiveEntity(entity.name);
                     }
                 }
@@ -390,9 +417,12 @@ export function importMemories(args, options) {
                     overwritten: Boolean(existing),
                     restored: existing?.archived === true,
                     trusted: rowTrust,
+                    archived: archivedInBundle,
                     relations,
                 };
             }).immediate();
+            if (outcome.kind === 'imported' || outcome.kind === 'appended')
+                droppedMetadata = nextDroppedMetadata;
             if (outcome.kind === 'skipped')
                 skipped++;
             else if (outcome.kind === 'keptArchived')
@@ -414,6 +444,8 @@ export function importMemories(args, options) {
                     restored++;
                 if (outcome.trusted)
                     trusted++;
+                if (outcome.archived)
+                    archivedImported++;
             }
         }
         catch (err) {
@@ -435,6 +467,6 @@ export function importMemories(args, options) {
                 + `(${err instanceof Error ? err.message : String(err)})`);
         }
     }
-    return { imported, overwritten, skipped, appended, kept_archived: keptArchived, restored, trusted, errors, skipped_relations: skippedRelations };
+    return { imported, overwritten, skipped, appended, kept_archived: keptArchived, restored, trusted, archived_imported: archivedImported, dropped_metadata: droppedMetadata, errors, skipped_relations: skippedRelations };
 }
 //# sourceMappingURL=serializer.js.map

@@ -280,7 +280,22 @@ try {
     $phase = 'file-acl'
     foreach ($file in $files) {
       $role = $file.role
-      Protect-Path $file.path
+      try {
+        Protect-Path $file.path
+      } catch {
+        # SQLite can remove a sidecar on the last close between discovery
+        # and ACL readback. A replacement still needs a verified ACL.
+        $failure = $_.Exception.GetBaseException()
+        if ($role -notin @('wal', 'shm') -or $failure -isnot [IO.FileNotFoundException] -or
+            $failure.HResult -ne -2147024894) { throw }
+        try { $null = [IO.File]::GetAttributes($file.path) }
+        catch {
+          $check = $_.Exception.GetBaseException()
+          if ($check -is [IO.FileNotFoundException] -and $check.HResult -eq -2147024894) { continue }
+          throw
+        }
+        throw
+      }
     }
     [Console]::Out.Write('{"ok":true,"requiresRealpath":false}')
     return

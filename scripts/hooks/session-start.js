@@ -58,6 +58,7 @@ import {
   WORK_PACKAGE_NOTICE,
   readHookConfigResult,
   HOOK_CONFIG_UNREADABLE_REASON,
+  HOOK_CONFIG_TOO_LARGE_REASON,
   writePrivateJsonAtomic,
   assertWindowsHookStateDirectory,
   openWindowsHookState,
@@ -591,9 +592,9 @@ const FRESH_CHECK_THROTTLE_MS = 5 * 60 * 1000;
 function spawnFreshUpdateCheck(installedVersion) {
   try {
     const pluginRoot = resolvePluginRoot(import.meta.url);
-    const cliPath = join(pluginRoot, 'dist/transports/cli/cli.js');
-    if (!existsSync(cliPath)) {
-      updateCheckNotStarted('this install has no dist/transports/cli/cli.js to run it with');
+    const helperPath = join(pluginRoot, 'dist/core/version-check.js');
+    if (!existsSync(helperPath)) {
+      updateCheckNotStarted('this install has no dist/core/version-check.js to refresh it with');
       return false;
     }
     const fs = require('fs');
@@ -661,16 +662,20 @@ function spawnFreshUpdateCheck(installedVersion) {
     }
     const child = spawn(
       process.execPath,
-      [cliPath, 'status'],
+      [
+        '--input-type=module',
+        '--eval',
+        'const { getUpdateCheck } = await import(process.argv[1]); await getUpdateCheck(process.argv[2], { preferFresh: true });',
+        pathToFileURL(helperPath).href,
+        installedVersion,
+      ],
       // windowsHide prevents a console-window flash on every session
       // start on Windows; harmless on POSIX.
       {
         detached: true,
         stdio: 'ignore',
-        // `memesh status` already forces a fresh npm lookup (getUpdateCheck
-        // with preferFresh, the default) and rewrites the cache — so the
-        // spawn itself is the refresh. An earlier MEMESH_UPDATE_REFRESH='1'
-        // env var here had NO reader anywhere and did nothing; removed.
+        // Call the cache helper directly. `memesh status` opens the graph,
+        // which can create or migrate its schema during a read-only refresh.
         env: { ...process.env },
         windowsHide: true,
       },
@@ -1113,7 +1118,9 @@ process.stdin.on('end', async () => {
     if (configRead.state === 'unreadable') {
       record({
         outcome: 'notified',
-        reason: HOOK_CONFIG_UNREADABLE_REASON,
+        reason: configRead.reason === 'too_large'
+          ? HOOK_CONFIG_TOO_LARGE_REASON
+          : HOOK_CONFIG_UNREADABLE_REASON,
       });
     }
     // #431 — resolve the session-start memory-injection limit ONCE, same
@@ -1784,7 +1791,11 @@ process.stdin.on('end', async () => {
       // in resolvePluginRoot (4.0.4-4.1.0) that silently disabled noise
       // compression for three minor releases. A one-line stderr would have
       // surfaced it on day 1.
-      try { process.stderr.write(`[memesh session-start] noise-compression: ${err?.message || err}\n`); } catch {}
+      if (hookCaughtReason(err) === 'MEMESH_DB_LOCKED') {
+        record({ outcome: 'skipped', reason: SKIP_REASONS.noiseMaintenanceLocked });
+      } else {
+        try { process.stderr.write(`[memesh session-start] noise-compression: ${err?.message || err}\n`); } catch {}
+      }
     }
 
     } catch (err) {

@@ -52,6 +52,9 @@ const SOURCES = [
   { from: 'dist/core/conversation-message-migration.js', to: 'conversation-message-migration.js', src: 'src/core/conversation-message-migration.ts' },
   { from: 'dist/core/paths.js', to: 'core-paths.js', src: 'src/core/paths.ts' },
   { from: 'dist/core/capture-flag.js', to: 'capture-flag.js', src: 'src/core/capture-flag.ts' },
+  // Config parsing is shared with SessionStart so its bounded-file policy
+  // cannot drift from the CLI/MCP reader.
+  { from: 'dist/core/config-document.js', to: 'config-document.js', src: 'src/core/config-document.ts' },
   { from: 'dist/core/transcript-lines.js', to: 'transcript-lines.js', src: 'src/core/transcript-lines.ts' },
   { from: 'dist/core/title.js', to: 'title.js', src: 'src/core/title.ts' },
   { from: 'dist/core/work-topology.js', to: 'work-topology.js', src: 'src/core/work-topology.ts' },

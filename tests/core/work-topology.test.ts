@@ -110,6 +110,11 @@ describe('work-topology', () => {
     expect(bare).toBe('- [note] note memory');
   });
 
+  it('uses the observation when a legacy title becomes empty after display sanitization (#465)', () => {
+    const line = topologyLine(entity({ type: 'note', title: '\u001b\u009b\u202e', snippet: 'Readable observation' }), 150);
+    expect(line).toBe('- [note] Readable observation');
+  });
+
   it('truncates on a word boundary instead of mid-word', () => {
     const full = 'The client omits the correct Content-Type header entirely';
     const line = topologyLine(entity({ type: 'fact', title: full }), 40);
@@ -445,6 +450,7 @@ describe('projectLabel — the name a heading uses for a project', () => {
     ['a label that ends in ~', `odd~~${HASH}`, 'odd~'],
     ['a label with spaces and non-ASCII', `我的 project~${HASH}`, '我的 project'],
     ['a label with a newline', `line1\nline2~${HASH}`, 'line1\nline2'],
+    ['a label with C1 and bidi controls', `line1\u009b\u202eline2~${HASH}`, 'line1 line2'],
     ['exactly one trailing hash is removed', `memesh~${HASH}~${HASH}`, `memesh~${HASH}`],
     ['a ~ followed by something that is not a hash', 'memesh~notahash', 'memesh~notahash'],
     ['a hash that is not at the end', `memesh~${HASH}~tail`, `memesh~${HASH}~tail`],

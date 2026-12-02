@@ -449,6 +449,9 @@ describe('F5 mirror parity: scripts/hooks/_shared.js vs src/core', () => {
       const cases = [
         'tee -a $F',
         "sed -i '' -E 's#^source' f.md",
+        "sed -i '' s/a/b/g notes.md",
+        'sed -i s/a/b/g notes.md',
+        'sed -i.bak s/a/b/g notes.md',
         'cat > "$OUT"',
         'cat > notes.md',
         'tee out.txt',

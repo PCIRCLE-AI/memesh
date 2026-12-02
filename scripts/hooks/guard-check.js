@@ -28,6 +28,7 @@ import {
   matchingGuards,
   guardWarningLines,
   recordGuardFires,
+  hookCaughtReason,
   hookErrorReason,
   SKIP_REASONS,
   recordHookOutcome,
@@ -86,7 +87,7 @@ process.stdin.on('end', () => {
       // skipped in silence (#523): the outcome names the lesson so the
       // owner can see which guard stopped firing and why.
       matches = matchingGuards(loadActiveGuards(db, 'Bash', (err) => { guardReadError = err; }), 'Bash', command, (guard, err) =>
-        record('error', `guard pattern does not compile: ${hookErrorReason(err)}`, `lesson:${guard.lessonId}`));
+        record('error', `guard skipped: ${hookCaughtReason(err)}`, `lesson:${guard.lessonId}`));
     } finally {
       db.close();
     }

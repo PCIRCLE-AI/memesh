@@ -5,7 +5,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { MemeshDatabase as Database } from '../../src/storage/sqlite.js';
-import { HOOK_OUTCOMES_FILENAME, SKIP_REASONS } from '../../src/core/capture-liveness.js';
+import { HOOK_OUTCOMES_FILENAME, SKIP_REASONS, parseHookOutcomes, summarizeHookOutcomes } from '../../src/core/capture-liveness.js';
 import { KnowledgeGraph } from '../../src/knowledge-graph.js';
 import { withoutHostIdentity } from '../helpers/host-env.js';
 
@@ -94,11 +94,11 @@ describe('Feature: Post-Commit Hook', () => {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     child.stdin.end(JSON.stringify(input));
-    return new Promise<void>((resolve, reject) => {
+    return new Promise<string>((resolve, reject) => {
       let stderr = '';
       child.stderr.on('data', chunk => { stderr += chunk; });
       child.once('error', reject);
-      child.once('exit', code => code === 0 ? resolve() : reject(new Error(`hook exit ${code}: ${stderr}`)));
+      child.once('close', code => code === 0 ? resolve(stderr) : reject(new Error(`hook exit ${code}: ${stderr}`)));
     });
   }
 
@@ -237,7 +237,7 @@ describe('Feature: Post-Commit Hook', () => {
     expect(afterRelease, 'capture did not resume after the marker lock was released').toBeTruthy();
   });
 
-  it('Scenario: a live lock owner produces an error outcome before the host timeout', () => {
+  it('Scenario: a live lock owner produces a named timeout, and retries write the commit once', () => {
     commit('chore: establish timeout baseline');
     const input = {
       tool_name: 'Bash', cwd: repoDir,
@@ -248,8 +248,11 @@ describe('Feature: Post-Commit Hook', () => {
     const markerDir = path.join(testDir, 'post-commit-heads');
     const marker = fs.readdirSync(markerDir).find(name => name.endsWith('.json'))!;
     const lock = path.join(markerDir, `${marker}.lock.sqlite`);
+    const beforeMarker = fs.readFileSync(path.join(markerDir, marker), 'utf8');
+    const lockInode = fs.statSync(lock).ino;
     const holder = new Database(lock);
     holder.exec('BEGIN IMMEDIATE');
+    const next = commit('pending during lock timeout');
     const before = outcomes().length;
     const configured = JSON.parse(fs.readFileSync('hooks/hooks.json', 'utf8'));
     const installed = configured.hooks.PostToolUse.flatMap((entry: any) => entry.hooks)
@@ -264,8 +267,18 @@ describe('Feature: Post-Commit Hook', () => {
     expect(result.status).toBe(0);
     expect(result.stderr).toContain('timed out waiting for post-commit state lock');
     expect(outcomes()).toHaveLength(before + 1);
-    expect(outcomes().at(-1)?.outcome).toBe('error');
-    expect(fs.existsSync(lock)).toBe(true);
+    expect(outcomes().at(-1)).toMatchObject({ outcome: 'error', reason: 'uncaught MEMESH_COMMIT_STATE_LOCK_TIMEOUT' });
+    expect(fs.readFileSync(path.join(markerDir, marker), 'utf8')).toBe(beforeMarker);
+    runHook(input);
+    expect(outcomes().at(-1)).toMatchObject({ outcome: 'wrote', entity: `commit-${next.hash}` });
+    runHook(input);
+    expect(outcomes().at(-1)).toMatchObject({ outcome: 'skipped', reason: SKIP_REASONS.commitHeadUnchanged });
+    const db = openDb();
+    try {
+      expect(db.prepare('SELECT count(*) AS count FROM entities WHERE name = ?').get(`commit-${next.hash}`))
+        .toEqual({ count: 1 });
+    } finally { db.close(); }
+    expect(fs.statSync(lock).ino).toBe(lockInode);
   });
 
   it('Scenario: concurrent captures recover after a lock owner dies without replacing the lock file', async () => {
@@ -302,14 +315,60 @@ describe('Feature: Post-Commit Hook', () => {
       tool_response: { stdout: '', stderr: '', interrupted: false, isError: false },
     };
     const before = outcomes().length;
-    await Promise.all([spawnHook(input), spawnHook(input)]);
+    const stderr = await Promise.all([spawnHook(input), spawnHook(input)]);
+    const rows = outcomes().slice(before);
+    const diagnostic = JSON.stringify({ rows, stderr });
+    expect(rows, diagnostic).toHaveLength(2);
+    expect(rows.filter(row => row.outcome === 'wrote'), diagnostic).toHaveLength(1);
+    const other = rows.find(row => row.outcome !== 'wrote');
+    if (other?.reason === 'uncaught MEMESH_COMMIT_STATE_LOCK_TIMEOUT') {
+      expect(stderr.join('\n'), diagnostic).toContain('timed out waiting for post-commit state lock');
+      runHook(input);
+      expect(outcomes().at(-1)).toMatchObject({ outcome: 'skipped', reason: SKIP_REASONS.commitHeadUnchanged });
+    } else {
+      expect(other, diagnostic).toMatchObject({ outcome: 'skipped', reason: SKIP_REASONS.commitHeadUnchanged });
+    }
     const db = openDb();
-    const captured = db.prepare('SELECT * FROM entities WHERE name = ?').get(`commit-${next.hash}`);
+    const captured = db.prepare('SELECT count(*) AS count FROM entities WHERE name = ?').get(`commit-${next.hash}`);
     db.close();
-    expect(captured).toBeTruthy();
+    expect(captured).toEqual({ count: 1 });
     expect(fs.statSync(lock).ino, 'a recoverer replaced the stable lock file').toBe(stat.ino);
-    expect(outcomes().slice(before).filter(row => row.outcome === 'wrote')).toHaveLength(1);
-    expect(outcomes().slice(before).filter(row => row.outcome === 'skipped')).toHaveLength(1);
+  });
+
+  it('skips explicit foreign, ambiguous, and sibling-worktree targets without advancing the local baseline', () => {
+    const payload = (command: string) => ({
+      tool_name: 'Bash', cwd: repoDir, tool_input: { command },
+      tool_response: { stdout: '', stderr: '', interrupted: false, isError: false },
+    });
+    commit('baseline');
+    runHook(payload('git commit -q -m baseline'));
+    const local = commit('local commit awaiting capture');
+    const sibling = path.join(testDir, 'sibling');
+    git(['worktree', 'add', '-qb', 'sibling-branch', sibling]);
+    const other = path.join(testDir, 'other repo');
+    git(['init', '-q', '-b', 'main', other]);
+    for (const target of [other, sibling]) {
+      git(['-C', target, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', 'commit', '--allow-empty', '-qm', 'foreign']);
+    }
+    runHook(payload('git -C "../other repo" commit --allow-empty -qm foreign'));
+    runHook(payload('cd "../other repo" && git commit --allow-empty -qm foreign'));
+    runHook(payload('git -C ../sibling commit --allow-empty -qm foreign'));
+    runHook(payload('git -C "$REPO_DIR" commit -qm foreign'));
+    expect(outcomes().slice(-4)).toEqual([
+      ...Array.from({ length: 3 }, () => expect.objectContaining({ outcome: 'skipped', reason: SKIP_REASONS.commitOtherWorktree })),
+      expect.objectContaining({ outcome: 'skipped', reason: SKIP_REASONS.commitTargetUnknown }),
+    ]);
+    const summary = () => summarizeHookOutcomes(parseHookOutcomes(fs.readFileSync(path.join(testDir, HOOK_OUTCOMES_FILENAME), 'utf8')))
+      .find(row => row.hook === 'post-commit')!;
+    expect(summary().triggeredRuns).toBe(1);
+    runHook(payload('git -C . commit -qm "literal text: git -C ../sibling commit"'));
+    const db = openDb();
+    try {
+      expect(db.prepare('SELECT name FROM entities WHERE type = ? ORDER BY id').all('commit')).toEqual([
+        expect.objectContaining({ name: expect.stringMatching(/^commit-/) }),
+        { name: `commit-${local.hash}` },
+      ]);
+    } finally { db.close(); }
   });
 
   it('Scenario: failed commit with stale commit-shaped output cannot override an unchanged HEAD', () => {

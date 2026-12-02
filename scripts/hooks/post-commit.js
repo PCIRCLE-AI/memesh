@@ -4,9 +4,10 @@ import { execFileSync } from 'child_process';
 import { createHash, randomBytes } from 'crypto';
 import { chmodSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'fs';
 import { MemeshDatabase } from './_generated/sqlite.js';
-import { isAbsolute, join, resolve } from 'path';
+import { isAbsolute, join, resolve, sep } from 'path';
 import { retryWhileLocked } from './_generated/schema.js';
-import { AUTO_CAPTURE_TAG, HOOK_BUSY_TIMEOUT_MS, SKIP_REASONS, captureEntity, ensurePrivateDir, getMemeshDirFromDbPath, getProjectName, isAutoCaptureEnabled, isGitCommitCommand, openHookDb, hookErrorReason, hookCaughtReason, hookSourceHost, recordHookOutcome, recordHookRun, redactSecrets, truncateTitle } from './_shared.js';
+import { gitCommitDirectorySteps } from './_generated/capture-liveness.js';
+import { AUTO_CAPTURE_TAG, HOOK_BUSY_TIMEOUT_MS, SKIP_REASONS, captureEntity, ensurePrivateDir, getMemeshDirFromDbPath, getProjectName, isAutoCaptureEnabled, openHookDb, hookErrorReason, hookCaughtReason, hookSourceHost, recordHookOutcome, recordHookRun, redactSecrets, truncateTitle } from './_shared.js';
 
 const HEAD_MARKER_DIR = 'post-commit-heads';
 const FULL_SHA = /^[a-f0-9]{40,64}$/;
@@ -107,8 +108,10 @@ function acquireMarkerLock(markerPath) {
     db.exec('BEGIN IMMEDIATE');
   } catch (err) {
     db.close();
-    if (err?.errcode === 5 || err?.code === 'SQLITE_BUSY') {
-      throw new Error('timed out waiting for post-commit state lock', { cause: err });
+    if (hookCaughtReason(err) === 'MEMESH_DB_LOCKED') {
+      throw Object.assign(new Error('timed out waiting for post-commit state lock', { cause: err }), {
+        code: 'MEMESH_COMMIT_STATE_LOCK_TIMEOUT',
+      });
     }
     throw err;
   }
@@ -272,7 +275,8 @@ process.stdin.on('end', () => {
     // ran but printed no commit line" is the #321 shape — a commit happened
     // and nothing was saved — and is exactly the silence worth a sentence.
     const issuedCommand = typeof data.tool_input?.command === 'string' ? data.tool_input.command : '';
-    if (!isGitCommitCommand(issuedCommand)) {
+    const targets = gitCommitDirectorySteps(issuedCommand);
+    if (targets?.length === 0) {
       record('skipped', SKIP_REASONS.notGitCommit);
       return exit0();
     }
@@ -280,6 +284,10 @@ process.stdin.on('end', () => {
     if (!data.cwd) {
       try { process.stderr.write('[memesh post-commit] data.cwd absent — cannot resolve project / repo; skipping\n'); } catch {}
       record('skipped', SKIP_REASONS.commitCwdAbsent);
+      return exit0();
+    }
+    if (!targets) {
+      record('skipped', SKIP_REASONS.commitTargetUnknown);
       return exit0();
     }
 
@@ -300,6 +308,28 @@ process.stdin.on('end', () => {
     let state = null;
     let location = null;
     try { location = resolveHeadLocation(data.cwd); } catch {}
+    for (const dirs of targets) {
+      if (dirs.length === 0) continue;
+      let target = null;
+      try {
+        const cwd = dirs.reduce((dir, next) => {
+          if (!next) return dir;
+          const targetPath = realpathSync.native(isAbsolute(next) ? next : dir + sep + next);
+          // Shell cd and Git -C can disagree about '..' after a symlink.
+          if (realpathSync.native(resolve(dir, next)) !== targetPath) throw new Error('ambiguous directory');
+          return targetPath;
+        }, data.cwd);
+        target = resolveHeadLocation(cwd);
+      } catch {}
+      if (!location || !target) {
+        record('skipped', SKIP_REASONS.commitTargetUnknown);
+        return exit0();
+      }
+      if (target.worktreeKey !== location.worktreeKey || target.markerPath !== location.markerPath) {
+        record('skipped', SKIP_REASONS.commitOtherWorktree);
+        return exit0();
+      }
+    }
     if (location) {
       ensurePrivateDir(location.markerDir);
       releaseStateLock = acquireMarkerLock(location.markerPath);

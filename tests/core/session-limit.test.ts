@@ -136,8 +136,15 @@ describe('session-limit', () => {
       });
     });
 
-    it('a non-number stored config value (e.g. a string) is treated as absent — falls back to the default', () => {
-      expect(resolveSessionLimit(undefined, '50')).toEqual({ value: 10, effectiveSource: 'default', adjustments: [] });
+    it('reports a stored string and falls back to the default', () => {
+      expect(resolveSessionLimit(undefined, '50')).toEqual({
+        value: 10,
+        effectiveSource: 'default',
+        adjustments: [{
+          source: 'config', raw: '"50"', displayValue: '"50"',
+          cause: 'not a whole number', shortCause: 'not a whole number',
+        }],
+      });
     });
   });
 });

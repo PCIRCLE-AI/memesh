@@ -109,6 +109,10 @@ export const SKIP_REASONS = {
     commitLineMissing: 'a git commit ran but printed no commit line',
     commitHeadBaseline: 'recorded the repository HEAD baseline; no history was backfilled',
     commitHeadUnchanged: 'a commit-like command completed but repository HEAD did not change',
+    commitOtherWorktree: 'the git command targeted a different repository or worktree',
+    commitTargetUnknown: 'the git command target could not be confirmed as this worktree',
+    noteIngestLocked: 'the database was locked, so changed notes will be retried on the next Stop',
+    noiseMaintenanceLocked: 'the database was locked, so session-start maintenance was deferred',
     commitHeadUnresolvable: 'a commit-like command ran but repository HEAD could not be resolved',
     commitsAlreadyProcessed: 'all commits in this range were already processed',
     alreadyCaptured: 'this session was already captured',
@@ -205,43 +209,96 @@ export function renderableSkipReason(reason) {
     return KNOWN_SKIP_REASONS.has(reason) ? reason : UNRECOGNISED_REASON;
 }
 export function isGitCommitCommand(command) {
-    const start = /(?:^|[\s;&|(`/])git(?=\s)/g;
+    for (const _ of commitInvocations(command))
+        return true;
+    return false;
+}
+function* commitInvocations(command) {
+    const start = /\\[\s\S]|'[^']*(?:'|$)|"(?:[^"\\]|\\[\s\S])*(?:"|$)|((?:^|[\s;&|(`/])git)(?=\s)/g;
     let m;
     while ((m = start.exec(command)) !== null) {
-        const walk = commitFollowsGit(command, m.index + m[0].length);
+        if (!m[1])
+            continue;
+        const offset = m.index + m[0].length;
+        const walk = commitFollowsGit(command, offset);
         if (walk.commit)
-            return true;
+            yield { offset, end: walk.end, dirs: walk.dirs };
         if (walk.end > start.lastIndex)
             start.lastIndex = walk.end;
     }
-    return false;
 }
 const VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace']);
 const COMMIT_END = /[\s;&|)`]/;
 const COMMIT_SUBCOMMANDS = ['commit', 'merge', 'cherry-pick', 'revert'];
 function commitFollowsGit(s, i) {
+    let dirs = [];
     for (;;) {
         const afterSpace = skipSpace(s, i);
         if (afterSpace === i)
-            return { commit: false, end: i };
+            return { commit: false, end: i, dirs };
         i = afterSpace;
         const subcommand = COMMIT_SUBCOMMANDS.find((candidate) => s.startsWith(candidate, i));
         if (subcommand) {
             const next = s[i + subcommand.length];
-            return { commit: next === undefined || COMMIT_END.test(next), end: i + subcommand.length };
+            return { commit: next === undefined || COMMIT_END.test(next), end: i + subcommand.length, dirs };
         }
         if (s[i] !== '-')
-            return { commit: false, end: i };
+            return { commit: false, end: i, dirs };
         const optionEnd = tokenEnd(s, i);
         const option = s.slice(i, optionEnd);
         i = optionEnd;
         if (VALUE_OPTIONS.has(option)) {
             const valueStart = skipSpace(s, i);
             if (valueStart === i || valueStart >= s.length)
-                return { commit: false, end: valueStart };
+                return { commit: false, end: valueStart, dirs };
             i = valueEnd(s, valueStart);
+            const value = s.slice(valueStart, i);
+            if (option === '-C') {
+                const dir = literalShellPath(value);
+                if (dir === null || (i < s.length && !/\s/.test(s[i])))
+                    dirs = null;
+                else
+                    dirs?.push(dir);
+            }
+            if (option === '-c' && /(?:core\.worktree|include)/i.test(value))
+                dirs = null;
         }
+        if (/^--(?:git-dir|work-tree|namespace|config-env)(?:=|$)/.test(option) || /^-C./.test(option))
+            dirs = null;
     }
+}
+function literalShellPath(word) {
+    if (/^'[^'\r\n]*'$/.test(word))
+        return word.slice(1, -1);
+    if (/^"[^"\\$`\r\n]*"$/.test(word))
+        return word.slice(1, -1);
+    return /^[\p{L}\p{N}_.:/-]+$/u.test(word) ? word : null;
+}
+export function gitCommitDirectorySteps(command) {
+    const invocations = [...commitInvocations(command)];
+    if (invocations.length === 0)
+        return [];
+    const first = invocations[0].offset;
+    const prefix = command.slice(0, first - 3);
+    if (/\bGIT_(?:DIR|WORK_TREE|COMMON_DIR)=/.test(command))
+        return null;
+    let base = [];
+    if (/(?:^|[\s;&|()])(?:cd|pushd|popd)(?=\s)/.test(prefix)) {
+        const cd = /^\s*cd[ \t]+('[^'\r\n]*'|"[^"\r\n]*"|[^\s"';&|()]+)[ \t]*&&\s*(?:[^\s;&|()]+\/)?$/.exec(prefix);
+        const dir = cd ? literalShellPath(cd[1]) : null;
+        if (!dir || dir.startsWith('-'))
+            return null;
+        base = [dir];
+    }
+    const targets = [];
+    for (const [i, invocation] of invocations.entries()) {
+        if (invocation.dirs === null)
+            return null;
+        if (i > 0 && /[;&|\n]\s*(?:cd|pushd|popd)(?=\s)/.test(command.slice(invocations[i - 1].end, invocation.offset)))
+            return null;
+        targets.push([...base, ...invocation.dirs]);
+    }
+    return targets;
 }
 function skipSpace(s, i) {
     while (i < s.length && /\s/.test(s[i]))
@@ -262,10 +319,10 @@ function valueEnd(s, i) {
     return tokenEnd(s, i);
 }
 export const NOT_TRIGGERED_SKIP_REASONS = {
-    'post-commit': [SKIP_REASONS.notBash, SKIP_REASONS.notGitCommit],
+    'post-commit': [SKIP_REASONS.notBash, SKIP_REASONS.notGitCommit, SKIP_REASONS.commitOtherWorktree, SKIP_REASONS.commitTargetUnknown],
     'session-summary': [SKIP_REASONS.alreadyCaptured, SKIP_REASONS.noSessionId, SKIP_REASONS.noRecallSessionRecord, SKIP_REASONS.noEligibleRecallRows, SKIP_REASONS.noAssistantText],
-    'session-start': [SKIP_REASONS.noSessionId],
-    'note-ingest': [SKIP_REASONS.noNoteChanged],
+    'session-start': [SKIP_REASONS.noSessionId, SKIP_REASONS.noiseMaintenanceLocked],
+    'note-ingest': [SKIP_REASONS.noNoteChanged, SKIP_REASONS.noteIngestLocked],
     'remember-nudge': [SKIP_REASONS.trivialTurn, SKIP_REASONS.noDecisionMove],
 };
 export const UNCLASSIFIED_SKIP_HOOKS = [

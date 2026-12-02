@@ -94,6 +94,21 @@ describe('Feature: .gitignore keeps secrets out of the benchmark subtree', () =>
   });
 });
 
+describe('Feature: root-only generated directories do not hide nested source (#362)', () => {
+  it.each([
+    ['build', 'build/output.js', 'src/build/output.js'],
+    ['out', 'out/generated.js', 'packages/core/out/generated.js'],
+    ['data', 'data/schema.ts', 'src/data/schema.ts'],
+    ['logs', 'logs/audit.ts', 'src/logs/audit.ts'],
+    ['tmp', 'tmp/cache.json', 'tests/fixtures/tmp/input.txt'],
+    ['examples', 'examples/demo.ts', 'dashboard/src/examples/card.ts'],
+    ['experiments', 'experiments/result.json', 'packages/core/experiments/new.ts'],
+  ])('ignores only the root %s directory', (_name, rootLocal, nestedSource) => {
+    expect(isIgnored(rootLocal)).toBe(true);
+    expect(isIgnored(nestedSource)).toBe(false);
+  });
+});
+
 describe('Feature: maintainer-local development-tooling patterns are anchored to the repository root', () => {
   // `intent/`, `evals/`, `sdlc/`, `.claude/`, `REVIEW.md` and `CLAUDE.local.md`
   // (no leading `/`, no internal `/`) match a name at ANY depth, not just at

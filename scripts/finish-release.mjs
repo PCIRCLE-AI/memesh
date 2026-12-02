@@ -61,6 +61,7 @@ import {
   readApprovedReleaseReuse,
 } from './lib/release-preconditions.mjs';
 import { runPostPublishFlow } from './lib/publish-flow.mjs';
+import { isOnlyMissingTagFailure, selectFailedMainCiRun } from './lib/retry-release-ci.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -405,6 +406,64 @@ const nowTagged = (captureLines('git', ['tag', '--list', 'v*']) ?? []).includes(
 console.log(
   `  local checkout has ${tag}: ${nowTagged ? 'yes' : `no — run \`git fetch origin ${fetchSpec}\``}`
 );
+
+// The main-push CI starts before this command can create the tag. When that
+// run has already failed solely because the tag was absent, rerun its failed
+// jobs after the tag exists. Do not use the release event for this: GitHub
+// runs it on refs/tags/vX.Y.Z, and a GITHUB_TOKEN-created release would not
+// trigger a second workflow anyway.
+function readMainPushCiRecheck() {
+  const ciRunsJson = capture('gh', [
+    'run', 'list', '--workflow', 'ci.yml', '--commit', headSha, '--event', 'push',
+    '--limit', '20', '--json', 'databaseId,status,conclusion,headSha,headBranch,event',
+  ]);
+  try {
+    return selectFailedMainCiRun(ciRunsJson === null ? null : JSON.parse(ciRunsJson), headSha);
+  } catch {
+    console.log('  CI recheck: could not read the main-push run list; inspect CI for this commit before treating it as green.');
+    return { action: 'none' };
+  }
+}
+
+let rerun = readMainPushCiRecheck();
+if (rerun.action === 'await') {
+  console.log(`  CI recheck: waiting for active main-push run ${rerun.databaseId} before deciding whether it needs a retry.`);
+  try {
+    execFileSync('gh', ['run', 'watch', String(rerun.databaseId)], { cwd: repoRoot, stdio: 'inherit' });
+  } catch {
+    // A failed workflow may make `gh run watch` non-zero. The re-read below,
+    // not that exit status, is the evidence used to decide whether to retry.
+  }
+  rerun = readMainPushCiRecheck();
+}
+if (rerun.action === 'rerun-failed') {
+  let failedJobs = [];
+  try {
+    const jobsJson = capture('gh', ['run', 'view', String(rerun.databaseId), '--json', 'jobs']);
+    const jobs = jobsJson === null ? null : JSON.parse(jobsJson).jobs;
+    if (Array.isArray(jobs)) failedJobs = jobs.filter(job => job?.conclusion === 'failure');
+  } catch {}
+  const failedJobEvidence = failedJobs.map(job => ({
+    job,
+    log: Number.isInteger(job.databaseId)
+      ? capture('gh', ['run', 'view', String(rerun.databaseId), '--job', String(job.databaseId), '--log-failed'])
+      : null,
+  }));
+  if (!isOnlyMissingTagFailure(failedJobEvidence, pkgVersion)) {
+    console.log(`  CI recheck: failed jobs in main-push run ${rerun.databaseId} are not all the missing-${tag} gate; not rerunning unrelated failures.`);
+  } else {
+    try {
+      execFileSync('gh', ['run', 'rerun', String(rerun.databaseId), '--failed'], { cwd: repoRoot, stdio: 'inherit' });
+      console.log(`  CI recheck: reran failed main-push run ${rerun.databaseId} after ${tag} was created.`);
+    } catch {
+      console.log(`  CI recheck: could not rerun failed main-push run ${rerun.databaseId}; rerun it manually after checking the tag.`);
+    }
+  }
+} else if (rerun.action === 'await') {
+  console.log(`  CI recheck: main-push run ${rerun.databaseId} is still active after its watcher returned; no duplicate was started.`);
+} else if (rerun.action === 'ambiguous') {
+  console.log('  CI recheck: multiple failed main-push runs match this commit; choose one explicitly rather than rerunning an arbitrary run.');
+}
 
 // Where to look next. The publish is a workflow run, and npm's registry lags
 // that run by minutes: `npm view` answering with the OLD version right after a

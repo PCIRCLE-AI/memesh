@@ -8,6 +8,7 @@ import {
   resolveBriefingLevel,
   readHookConfig,
   readHookConfigResult,
+  CONFIG_FILE_MAX_BYTES,
 } from '../../scripts/hooks/_shared.js';
 
 // Item #11 regression: env-only feature flags now have config-file
@@ -227,5 +228,12 @@ describe('readHookConfigResult — malformed/non-object config document classifi
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'config.json'), '[]');
     expect(readHookConfig(envFor())).toEqual({});
+  });
+
+  it('bounds an oversized config and identifies that reason without reading it all', () => {
+    const dir = path.join(tmpDir, '.memesh');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'config.json'), Buffer.alloc(CONFIG_FILE_MAX_BYTES + 1, 0x20));
+    expect(readHookConfigResult(envFor())).toEqual({ config: {}, state: 'unreadable', reason: 'too_large' });
   });
 });

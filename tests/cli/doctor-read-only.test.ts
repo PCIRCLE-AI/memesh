@@ -77,6 +77,13 @@ describe('memesh doctor does not create or change the database', () => {
     expect(everything(), 'doctor left files or folders in a HOME nobody has used').toEqual([]);
   });
 
+  it('status on a fresh HOME stays a database-free update check', () => {
+    const r = cli(['status', '--cached']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('MeMesh v');
+    expect(databaseFiles()).toEqual([]);
+  });
+
   it('on an existing database it changes nothing: the file is byte-for-byte the same afterwards', () => {
     const stored = cli(['remember', '--name', 'doctor-readonly-memory', '--type', 'note', '--obs', 'keep me as I am', '--tags', 'project:doctor-readonly']);
     expect(stored.status, stored.stderr).toBe(0);
@@ -99,6 +106,21 @@ describe('memesh doctor does not create or change the database', () => {
     try {
       expect((after.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode).toBe('delete');
     } finally { after.close(); }
+  });
+
+  it('status reads a current database without changing it', () => {
+    const stored = cli(['remember', '--name', 'status-readonly-memory', '--type', 'note', '--obs', 'keep me as I am']);
+    expect(stored.status, stored.stderr).toBe(0);
+    const db = path.join(dir, 'knowledge-graph.db');
+    const convert = new DatabaseSync(db);
+    convert.exec('PRAGMA journal_mode = DELETE');
+    convert.close();
+    const before = sha(db);
+
+    const r = cli(['status', '--cached']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('MeMesh v');
+    expect(sha(db)).toBe(before);
   });
 
   it('a database written by an older version is reported as behind, not migrated', () => {
@@ -124,6 +146,26 @@ describe('memesh doctor does not create or change the database', () => {
     try {
       const tables = (check.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((t) => t.name);
       expect(tables).toEqual(['entities']);
+    } finally { check.close(); }
+  });
+
+  it('status reports an older layout without migrating it', () => {
+    fs.mkdirSync(dir, { recursive: true });
+    const db = path.join(dir, 'knowledge-graph.db');
+    const old = new DatabaseSync(db);
+    old.exec('CREATE TABLE entities (id INTEGER PRIMARY KEY, name TEXT, type TEXT, created_at TEXT)');
+    old.close();
+    const before = sha(db);
+
+    const r = cli(['status', '--cached']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('[memesh status] Database at');
+    expect(r.stderr).toContain('layout older than this version');
+    expect(r.stderr).toContain('run any memesh command');
+    expect(sha(db), 'status migrated the database').toBe(before);
+    const check = new DatabaseSync(db, { readOnly: true });
+    try {
+      expect((check.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((t) => t.name)).toEqual(['entities']);
     } finally { check.close(); }
   });
 

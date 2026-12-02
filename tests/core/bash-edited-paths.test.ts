@@ -14,13 +14,21 @@ describe('bashEditedFileNames (#495 junk-token rejection)', () => {
     expect(bashEditedFileNames('tee -a $F')).toEqual([]);
   });
 
-  it('rejects a flag consumed as the file target by `sed -i \'\' -E \'s#^source\' f.md`', () => {
-    // The sed regex expects the quoted script immediately after `-i`; `-E`
-    // sits between `-i ''` and the script and is what actually lands in the
-    // capture slot. Only that one junk token is captured from this command —
-    // rejecting it means the whole call yields no file name, not a
-    // substitute correct one.
-    expect(bashEditedFileNames("sed -i '' -E 's#^source' f.md")).toEqual([]);
+  it('consumes a regex-mode flag before capturing the real BSD sed target', () => {
+    expect(bashEditedFileNames("sed -i '' -E 's#^source' f.md")).toEqual(['f.md']);
+  });
+
+  it('consumes a BSD or GNU sed script before capturing its real target (#498)', () => {
+    expect(bashEditedFileNames("sed -i '' s/a/b/g notes.md")).toEqual(['notes.md']);
+    expect(bashEditedFileNames('sed -i s/a/b/g notes.md')).toEqual(['notes.md']);
+    expect(bashEditedFileNames('sed -i.bak s/a/b/g notes.md')).toEqual(['notes.md']);
+    expect(bashEditedFileNames("sed -i '' -E s/a/b/g notes.md")).toEqual(['notes.md']);
+    expect(bashEditedFileNames("sed -i -E 's/a/b/g' notes.md")).toEqual(['notes.md']);
+    expect(bashEditedFileNames('sed -i --regexp-extended s/a/b/g notes.md')).toEqual(['notes.md']);
+    expect(bashEditedFileNames('sed -i -e s/a/b/g notes.md')).toEqual(['notes.md']);
+    expect(bashEditedFileNames('sed -i -f scripts/fix.sed notes.md')).toEqual(['notes.md']);
+    expect(bashEditedFileNames('sed -i s/a/b/g; echo ok')).toEqual([]);
+    expect(bashEditedPaths("sed -i '' s/a/b/g notes.md")).toEqual(['notes.md']);
   });
 
   it('rejects a quoted shell variable captured by `cat > "$OUT"`', () => {
