@@ -248,8 +248,8 @@
     },
     {
       "path": "scripts/hooks/_generated/windows-permissions.js",
-      "sha256": "30ce28002672e47a8a2102a182a8e322f464b88ba783f1ca43e2c232347e14dd",
-      "bytes": 12654
+      "sha256": "3bb4d08c9e9d5e8c70d280519d53a7fc51b893c34bdc22747f34203e7d35b656",
+      "bytes": 13305
     },
     {
       "path": "scripts/hooks/_generated/work-topology.js",

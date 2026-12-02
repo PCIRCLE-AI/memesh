@@ -139,9 +139,14 @@ function windowsWithoutBash(env, rowRoot) {
   }
   const isolated = { ...env, PATH: kept.join(path.delimiter) };
   delete isolated.Path;
-  const bash = spawnSync('bash', ['--version'], { cwd: rowRoot, env: isolated, timeout: processTimeoutMs });
-  assert.equal(bash.error?.code, 'ENOENT', 'the Windows negative control must have no Bash');
-  return isolated;
+  const bash = spawnSync('bash', ['--version'], { cwd: rowRoot, env: isolated, encoding: 'utf8', timeout: processTimeoutMs });
+  const unavailable = bash.error?.code === 'ENOENT'
+    ? { kind: 'enoent', detail: 'spawnSync bash ENOENT' }
+    : { kind: 'launcher', detail: (bash.stderr ?? '').trim().slice(0, 160) };
+  console.log(`Windows isolated Bash probe: error=${bash.error?.code ?? 'none'} exit=${bash.status} detail=${unavailable.detail}`);
+  assert.ok(bash.error?.code === 'ENOENT' || (typeof bash.status === 'number' && bash.status !== 0 && unavailable.detail),
+    `the Windows negative control must have no usable Bash (error=${bash.error?.code}, status=${bash.status})`);
+  return { env: isolated, unavailable };
 }
 
 async function runCandidateAutoUpdate({ candidateTarball, candidateVersion, env, rowRoot, baseline, fromVersion, noBashEnv }) {
@@ -189,6 +194,7 @@ async function runCandidateAutoUpdate({ candidateTarball, candidateVersion, env,
   const fixtureEnv = { ...env, MEMESH_AUTO_UPDATE: 'major', MEMESH_UPGRADE_FORCE_FAILURE: '1' };
   const calls = [];
   const forcedPins = [];
+  let unavailableBashCalls = 0;
   const configPath = path.join(env.MEMESH_DIR, 'config.json');
   const originalConfig = readFileSnapshot(configPath);
   const npm = (args, opts, forcePin = false) => {
@@ -228,6 +234,7 @@ async function runCandidateAutoUpdate({ candidateTarball, candidateVersion, env,
         return { status: 0, stdout: `200\n${JSON.stringify({ status: 'ahead', merge_base_commit: { sha: fixtureCommit } })}`, stderr: '' };
       }
       if (noBashEnv && cmd === 'bash') {
+        if (opts?.env?.PATH === noBashEnv.env.PATH) unavailableBashCalls += 1;
         return defaultExec(cmd, argv, { ...opts, cwd: rowRoot, timeoutMs: processTimeoutMs });
       }
       assert.equal(cmd, 'tar', 'unexpected command in upgrade fixture');
@@ -254,11 +261,13 @@ async function runCandidateAutoUpdate({ candidateTarball, candidateVersion, env,
   const permittedConfig = readFileSnapshot(configPath);
   try {
     if (noBashEnv) {
-      const missing = await attempt({ ...deps, env: noBashEnv, channel: 'plugin-marketplace', pluginHost: 'claude-code' });
+      const bashCallsBefore = unavailableBashCalls;
+      const missing = await attempt({ ...deps, env: noBashEnv.env, channel: 'plugin-marketplace', pluginHost: 'claude-code' });
       assert.equal(missing.code, 1);
       assert.equal(missing.result.reason, AUTO_UPDATE_REASONS.installFailed);
       const detail = readAutoUpdateState(deps.dir)?.detail;
-      assert.match(detail ?? '', /spawnSync bash ENOENT/);
+      assert.ok(detail?.includes(noBashEnv.unavailable.detail), 'update state must record the same unavailable-Bash diagnostic');
+      assert.equal(unavailableBashCalls, bashCallsBefore + 1, 'the unavailable Bash must be the failed install step');
       assert.equal(deps.readInstalledVersion(), fromVersion);
       console.log(`Windows automatic plugin update without Bash: exit=${missing.code} ${detail}`);
     }
@@ -425,12 +434,18 @@ async function proveUpgradePath({ fromVersion, candidateVersion, candidateTarbal
     const claudeHome = path.join(home, '.claude');
     fs.mkdirSync(path.join(claudeHome, 'plugins', 'cache', 'pcircle-memesh', 'memesh', candidateVersion), { recursive: true });
     const repair = spawnSync(process.execPath, [candidateCliEntry, 'upgrade-plugin'], {
-      cwd: rowRoot, env: { ...noBashEnv, CLAUDE_CONFIG_DIR: claudeHome }, encoding: 'utf8', timeout: processTimeoutMs,
+      cwd: rowRoot, env: { ...noBashEnv.env, CLAUDE_CONFIG_DIR: claudeHome }, encoding: 'utf8', timeout: processTimeoutMs,
     });
     assert.ifError(repair.error);
-    assert.equal(repair.status, 1, repair.stderr);
-    assert.match(repair.stderr, /bash is required/, repair.stderr);
-    console.log('Windows plugin repair without Bash: exit=1, Bash required');
+    const repairDetail = `${repair.stderr}\n${repair.stdout}`.trim();
+    if (noBashEnv.unavailable.kind === 'enoent') {
+      assert.equal(repair.status, 1, repair.stderr);
+      assert.match(repair.stderr, /bash is required/, repair.stderr);
+    } else {
+      assert.notEqual(repair.status, 0, repairDetail);
+      assert.ok(repairDetail.includes(noBashEnv.unavailable.detail), 'repair must report the same unusable-Bash diagnostic');
+    }
+    console.log(`Windows plugin repair without usable Bash: exit=${repair.status}`);
   }
   assert.match(run(process.execPath, [candidateCliEntry, '--help'], { cwd: installed.packageRoot, env }), /remember/,
     'candidate CLI help is not readable');

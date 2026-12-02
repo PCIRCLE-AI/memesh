@@ -41,14 +41,15 @@ describe('validateGuardSpec', () => {
     expect(validateGuardSpec({ ...valid, pattern: '(x)?(y)?' }).join(' ')).toContain('matches the empty string');
   });
 
-  it('rejects repeated groups without running a hostile match', () => {
-    const errors = validateGuardSpec({
-      ...valid,
-      pattern: '(a+)+$',
-      should_match: ['aaaa', 'aa'],
-      should_not_match: ['xyz', 'git status'],
-    });
-    expect(errors.join(' ')).toContain('repeats a group without a maximum');
+  it('rejects an unbounded repeated group before matching any examples', () => {
+    const matcher = vi.spyOn(Script.prototype, 'runInNewContext');
+    try {
+      const errors = validateGuardSpec({ ...valid, pattern: '^(ab)+$' });
+      expect(errors.join(' ')).toContain('repeats a group without a maximum');
+      expect(matcher).not.toHaveBeenCalled();
+    } finally {
+      matcher.mockRestore();
+    }
   });
 
   it('bounds the amount of validation evidence', () => {

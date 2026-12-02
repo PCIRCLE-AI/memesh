@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import childProcess from 'node:child_process';
-import { makeWindowsPathsPrivate, verifyWindowsPathsPrivate } from '../../src/core/windows-permissions.js';
+import { makeWindowsMessageStorePrivate, makeWindowsPathsPrivate, verifyWindowsPathsPrivate } from '../../src/core/windows-permissions.js';
 import { databaseFiles, requirePrivateWritableDirectory } from '../../src/core/file-mode.js';
 import { ConversationMessages } from '../../src/core/conversation-messages.js';
 import { removeTempDir } from '../helpers/temp-dir.js';
@@ -272,6 +272,37 @@ describe.runIf(process.platform === 'win32')('actual Windows private paths', () 
       expect(reopened.read('B', sent.id).body).toBe('retained message');
       expect(fs.readdirSync(dir).sort()).toEqual(['messages.db', 'messages.db-shm', 'messages.db-wal']);
     } finally { reopened?.close(); first.close(); }
+  });
+
+  it.each([
+    ['wal', '[IO.File]::Delete($file.path)', null],
+    ['shm', '[IO.File]::Delete($file.path)', null],
+    ['db', '[IO.File]::Delete($file.path)', /file-acl\/db: FileNotFoundException/],
+    ['wal', "throw [IO.FileNotFoundException]::new('fixture: sidecar is still present')", /file-acl\/wal: FileNotFoundException/],
+    ['wal', "throw [System.UnauthorizedAccessException]::new('fixture: access denied')", /file-acl\/wal: UnauthorizedAccessException/],
+  ] as const)('handles a %s ACL race only when it is a vanished sidecar (%s)', (role, fault, error) => {
+    const dir = directory();
+    const db = path.join(dir, 'messages.db');
+    for (const file of databaseFiles(db)) fs.writeFileSync(file, 'fixture');
+    const realExec = childProcess.execFileSync;
+    vi.spyOn(childProcess, 'execFileSync').mockImplementation(((command, args, options) => {
+      if (!Array.isArray(args)) throw new Error('expected an encoded PowerShell invocation');
+      const script = Buffer.from(args[4], 'base64').toString('utf16le');
+      const protect = '        Protect-Path $file.path';
+      expect(script).toContain(protect);
+      const injected = script.replace(protect, `        if ($role -eq '${role}') { ${fault} }\n${protect}`);
+      return realExec(command, [...args.slice(0, 4), Buffer.from(injected, 'utf16le').toString('base64')], options);
+    }) as typeof childProcess.execFileSync);
+    const protect = () => makeWindowsMessageStorePrivate(db);
+    if (error) {
+      expect(protect).toThrow(error);
+    } else {
+      expect(protect()).toBe(true);
+      const sidecar = `${db}-${role}`;
+      expect(fs.existsSync(sidecar)).toBe(false);
+      vi.restoreAllMocks();
+      verifyWindowsPathsPrivate([dir, ...databaseFiles(db).filter(file => file !== sidecar)]);
+    }
   });
 
   it('preserves an owner write denial and rejects the actual directory write probe', () => {
