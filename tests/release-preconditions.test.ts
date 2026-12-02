@@ -839,7 +839,10 @@ describe('finish-release cuts the release in one call', () => {
   });
 
   it('never pushes a tag by hand', () => {
-    expect(code).not.toMatch(/'push'/);
+    // `gh run list --event push` is a read-only query for the CI run that
+    // was triggered by main. The forbidden action is a *git* push, not that
+    // event name appearing in an unrelated GitHub API query.
+    expect(code).not.toMatch(/(?:capture|execFileSync)\(\s*'git',\s*\[\s*'push'/);
     expect(code).not.toMatch(/'tag',\s*'-a'/);
   });
 
@@ -887,6 +890,15 @@ describe('finish-release cuts the release in one call', () => {
     expect(code).toMatch(/'fetch',\s*'origin',\s*fetchSpec/);
     expect(code).toMatch(/refs\/tags\/\$\{tag\}:refs\/tags\/\$\{tag\}/);
     expect(code).not.toMatch(/'fetch'[^\]]*'--tags'/);
+  });
+
+  it('reruns only the failed main-push CI for this released commit (#487)', () => {
+    expect(code).toContain("from './lib/retry-release-ci.mjs'");
+    expect(code).toMatch(/'run',\s*'list',\s*'--workflow',\s*'ci\.yml',\s*'--commit',\s*headSha,\s*'--event',\s*'push'/);
+    expect(code).toMatch(/'run',\s*'watch',\s*String\(rerun\.databaseId\)/);
+    expect(code).toMatch(/'run',\s*'view',\s*String\(rerun\.databaseId\),\s*'--job',\s*String\(job\.databaseId\),\s*'--log-failed'/);
+    expect(code).toContain('isOnlyMissingTagFailure');
+    expect(code).toMatch(/'run',\s*'rerun',\s*String\(rerun\.databaseId\),\s*'--failed'/);
   });
 
   it('is wired to an npm script, so it is the documented way in', () => {

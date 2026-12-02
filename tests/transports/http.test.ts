@@ -1587,6 +1587,14 @@ describe('HTTP Transport: agent-only workflows', () => {
   // SessionStart hook's own record, not in this response. POST still
   // rejects a new out-of-range value and never touches the value already
   // stored.
+  it('reports a malformed stored limit and refuses it on write', async () => {
+    fs.writeFileSync(path.join(tmpDir, 'config.json'), JSON.stringify({ sessionLimit: '50' }));
+    const response = await req('GET', '/v1/config');
+    expect(response.status).toBe(200);
+    expect(response.body.data.config.sessionLimit).toBe('50');
+    expect((await req('POST', '/v1/config', { sessionLimit: '50' })).status).toBe(400);
+  });
+
   it('#431: GET /v1/config survives a stored sessionLimit above 100 (200, raw value) — POST still rejects 101 (400), accepts 100', async () => {
     fs.writeFileSync(path.join(tmpDir, 'config.json'), JSON.stringify({ sessionLimit: 500 }));
 

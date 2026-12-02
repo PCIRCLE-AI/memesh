@@ -88,7 +88,7 @@ describe('lesson guards (dreamer side)', () => {
     expect(db.prepare('SELECT status FROM entities WHERE id = ?').get(lessonId).status).toBe('active');
   });
 
-  it('acceptance re-verifies with no model: a spec that stopped being valid throws', async () => {
+  it.each(['.*', '(ticket-[0-9]+)+'])('acceptance refuses a stored proposal with disallowed pattern %s', async (pattern) => {
     const { applyProposal } = await import('../../src/core/dreamer.js');
     const lessonId = seedFailureLesson();
     // Hand-stage a proposal whose pattern is too broad — as if validation
@@ -97,7 +97,7 @@ describe('lesson guards (dreamer side)', () => {
       INSERT INTO dream_proposals (project, cluster_key, source_ids, proposed_digest, prompt_version, kind)
       VALUES ('memesh', 'guard:${lessonId}', ?, ?, 'guard-v1', 'guard')
     `).run(JSON.stringify([lessonId]), JSON.stringify({
-      guard: { tool: 'Bash', pattern: '.*', message: 'anything', should_match: ['a b c d e f'], should_not_match: [] },
+      guard: { tool: 'Bash', pattern, message: 'Review ticket references', should_match: ['ticket-1', 'ticket-2'], should_not_match: ['other', 'git status'] },
       source_lesson: { id: lessonId, name: 'checkout-lesson' },
     }));
     const proposalId = db.prepare("SELECT id FROM dream_proposals WHERE kind = 'guard'").get().id;

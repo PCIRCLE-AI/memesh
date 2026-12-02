@@ -28,6 +28,7 @@ import { createRequire } from 'module';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { pathToFileURL } from 'node:url';
 import { removeTempDir } from '../helpers/temp-dir.js';
 import { MemeshDatabase } from '../../src/storage/sqlite.js';
 import { canDenyReads } from '../helpers/permissions.js';
@@ -135,7 +136,7 @@ describe('#540: update warning on the first session', () => {
       const owned = path.join(home, 'background-owned.json');
       const release = path.join(home, 'release-registry');
       const exited = path.join(home, 'background-exited.json');
-      const cli = path.resolve('dist/transports/cli/cli.js');
+      const helper = pathToFileURL(path.resolve('dist/core/version-check.js')).href;
       const lookups = [
         npmInvocation(['show', '@pcircle/memesh', 'version']),
         npmInvocation(['view', `@pcircle/memesh@${VERSION}`, 'deprecated']),
@@ -153,12 +154,12 @@ function publish(file, value) {
 const spawn = cp.spawn;
 cp.spawn = function(command, args, options) {
   const child = spawn.apply(this, arguments);
-  if (command === process.execPath && args[0] === ${JSON.stringify(cli)} && args[1] === 'status' && child.pid) {
-    publish(${JSON.stringify(owned)}, { pid: child.pid, cli: args[0] });
+  if (command === process.execPath && args[0] === '--input-type=module' && args[3] === ${JSON.stringify(helper)} && child.pid) {
+    publish(${JSON.stringify(owned)}, { pid: child.pid, helper: args[3] });
   }
   return child;
 };
-if (process.argv[1] === ${JSON.stringify(cli)} && process.argv[2] === 'status') {
+if (process.argv[1] === ${JSON.stringify(helper)}) {
   process.once('exit', code => publish(${JSON.stringify(exited)}, { pid: process.pid, code }));
   const watchdog = setTimeout(() => process.exit(1), Math.max(1, ${deadline - 1_000} - Date.now()));
   watchdog.unref();
@@ -214,8 +215,8 @@ syncBuiltinESMExports();
       try {
         fs.writeFileSync(release, 'release');
         if (fs.existsSync(owned)) {
-          const owner = JSON.parse(fs.readFileSync(owned, 'utf8')) as { pid: number; cli: string };
-          expect(owner.cli).toBe(cli);
+          const owner = JSON.parse(fs.readFileSync(owned, 'utf8')) as { pid: number; helper: string };
+          expect(owner.helper).toBe(helper);
           expect(Number.isSafeInteger(owner.pid) && owner.pid > 0).toBe(true);
           expect(await waitFor(() => fs.existsSync(exited), true), 'the owned background process did not finish after release').toBe(true);
           const result = JSON.parse(fs.readFileSync(exited, 'utf8')) as { pid: number; code: number };

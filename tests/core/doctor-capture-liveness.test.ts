@@ -183,6 +183,21 @@ async function runWith(
 }
 
 describe('doctor: capture-liveness', () => {
+  it('does not count deferred lock retries and other worktree commits as capture failures', async () => {
+    memeshDirWith([
+      ...skips('post-commit', 20, SKIP_REASONS.commitOtherWorktree),
+      ...skips('post-commit', 20, SKIP_REASONS.commitTargetUnknown),
+      ...skips('session-start', 20, SKIP_REASONS.noiseMaintenanceLocked),
+      ...skips('note-ingest', 20, SKIP_REASONS.noteIngestLocked),
+    ]);
+    const result = await run();
+    expect(result.checks.find(c => c.id === 'capture-liveness')?.status).toBe('pass');
+    expect(result.capture?.hooks.filter(hook => ['post-commit', 'session-start', 'note-ingest'].includes(hook.hook)))
+      .toEqual(expect.arrayContaining(
+        ['post-commit', 'session-start', 'note-ingest'].map(hook => expect.objectContaining({ hook, triggeredRuns: 0, errors: 0 })),
+      ));
+  });
+
   it('PASS — the hooks are writing', async () => {
     memeshDirWith([
       ...skips('post-commit', 4, SKIP_REASONS.commitLineMissing),

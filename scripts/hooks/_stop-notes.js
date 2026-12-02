@@ -19,6 +19,7 @@ import {
   getProjectName,
   HOOK_BUSY_TIMEOUT_MS,
   SKIP_REASONS,
+  hookCaughtReason,
   hookErrorReason,
   importFromPluginRoot,
   recordHookOutcome,
@@ -325,7 +326,11 @@ export async function runStopNotes(payload, { captureEnabled, project, metaUrl, 
       recordHookOutcome(env, { hook: 'note-ingest', outcome: r.outcome, reason: r.reason, entity: r.entity, count: r.count, payload });
     }
   } catch (err) {
-    try { process.stderr.write(`[memesh note-ingest] ${err?.message || err}\n`); } catch { /* stderr gone */ }
-    recordHookOutcome(env, { hook: 'note-ingest', outcome: 'error', reason: hookErrorReason(err), payload });
+    if (hookCaughtReason(err) === 'MEMESH_DB_LOCKED') {
+      recordHookOutcome(env, { hook: 'note-ingest', outcome: 'skipped', reason: SKIP_REASONS.noteIngestLocked, payload });
+    } else {
+      try { process.stderr.write(`[memesh note-ingest] ${err?.message || err}\n`); } catch { /* stderr gone */ }
+      recordHookOutcome(env, { hook: 'note-ingest', outcome: 'error', reason: hookErrorReason(err), payload });
+    }
   }
 }

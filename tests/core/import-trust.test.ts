@@ -88,6 +88,34 @@ describe('importMemories({...}, { trust: true }) — create and overwrite', () =
     expect(meta.trust).toBe('untrusted');
     expect((meta.provenance as Record<string, unknown>).source).toBe('import');
   });
+
+  it('keeps a newly archived bundle row archived and untrusted even under --trust', () => {
+    const data = bundleOf([entityOf({ name: 'archived-from-backup', observations: ['old'], status: 'archived' })]);
+
+    const result = importMemories({ data, merge_strategy: 'skip' }, { trust: true });
+
+    expect(result).toMatchObject({ imported: 1, trusted: 0, archived_imported: 1 });
+    const row = new KnowledgeGraph(getDatabase()).getEntity('archived-from-backup')!;
+    expect(row.archived).toBe(true);
+    expect(row.metadata?.trust).toBe('untrusted');
+    expect(isAutoInjectable(row.metadata)).toBe(false);
+  });
+
+  it('reports bounded metadata omissions without exposing bundle fields', () => {
+    const data = bundleOf([entityOf({
+      name: 'metadata-summary',
+      metadata: { unknown_from_newer_build: 'x', signal_score: 2 },
+    })]);
+
+    const result = importMemories({ data, merge_strategy: 'skip' });
+
+    expect(result.dropped_metadata).toEqual({ not_importable: 1, invalid: 1, existing_entity: 0 });
+    expect(JSON.stringify(result.dropped_metadata)).not.toContain('unknown_from_newer_build');
+    const skipped = importMemories({ data, merge_strategy: 'skip' });
+    expect(skipped.dropped_metadata).toEqual({ not_importable: 0, invalid: 0, existing_entity: 0 });
+    const overwritten = importMemories({ data, merge_strategy: 'overwrite' });
+    expect(overwritten.dropped_metadata).toEqual({ not_importable: 1, invalid: 0, existing_entity: 1 });
+  });
 });
 
 describe('importMemories({...}, { trust: true }) — append onto an entity that already existed leaves its trust exactly as it was', () => {

@@ -70,6 +70,14 @@ export declare class NoDatabaseYetError extends Error {
     readonly databasePath: string;
     constructor(databasePath: string);
 }
+export type ReadOnlyDatabaseInspection = {
+    kind: 'current' | 'absent';
+} | {
+    kind: 'schema-behind' | 'unavailable';
+    summary: string;
+    fix: string;
+};
+export declare function inspectDatabaseReadOnly(databasePath?: string): ReadOnlyDatabaseInspection;
 export interface HostsHere {
     claude: boolean;
     codex: boolean;

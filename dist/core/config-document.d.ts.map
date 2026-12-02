@@ -1,0 +1,1 @@
+{"version":3,"file":"config-document.d.ts","sourceRoot":"","sources":["../../src/core/config-document.ts"],"names":[],"mappings":"AAGA,eAAO,MAAM,qBAAqB,QAAY,CAAC;AAG/C,MAAM,MAAM,kBAAkB,GAC1B;IAAE,IAAI,EAAE,IAAI,CAAC;IAAC,IAAI,EAAE,MAAM,CAAA;CAAE,GAC5B;IAAE,IAAI,EAAE,WAAW,CAAA;CAAE,CAAC;AAO1B,wBAAgB,kBAAkB,CAAC,IAAI,EAAE,MAAM,GAAG,kBAAkB,CAiBnE"}

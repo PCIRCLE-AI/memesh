@@ -242,6 +242,17 @@ export const AUTHORITY_METADATA_KEYS: ReadonlySet<string> = new Set([
   'provenance',
 ]);
 
+// These are the only authority fields a bundle may restore onto a fresh
+// entity, and only after their dedicated validators accept them. Keeping the
+// set next to the policy makes the import report distinguish a rejected
+// validator value from an authority field that is never importable.
+const FRESH_VALIDATED_METADATA_KEYS: ReadonlySet<string> = new Set([
+  'forgotten_observation_hashes',
+  'pin',
+  'signal_score',
+  'replaced_history',
+]);
+
 /**
  * A SHA-256 hex digest — the exact shape `removeObservation` writes into
  * `forgotten_observation_hashes` (knowledge-graph.ts) and the exact shape
@@ -455,6 +466,8 @@ function buildImportedMetadata(
     isNewEntity: boolean;
     /** Called when a bundled history passed its limits but its redacted form does not. */
     onHistoryDropped: () => void;
+    /** A bounded, data-free summary for metadata omitted during import. */
+    onMetadataDropped: (reason: 'not_importable' | 'invalid' | 'existing_entity') => void;
     /**
      * `--trust` (CLI only; never reachable from MCP or HTTP — see
      * `importMemories`'s second argument). Stamps a fresh or overwritten
@@ -469,8 +482,8 @@ function buildImportedMetadata(
 
   // ALLOW-LIST filter — round 4. Only a key in `IMPORTABLE_METADATA_KEYS`
   // reaches `bundledSafe` at all; everything in `AUTHORITY_METADATA_KEYS`
-  // AND every key neither list names (an unknown/future field) is silently
-  // absent, by construction, with the SAME ONE mechanism. This replaces the
+  // AND every key neither list names (an unknown/future field) is absent by
+  // construction and counted in the bounded import result. This replaces the
   // round 1-3 deny-list (`const { guard, demo, forgotten_observation_hashes,
   // ...bundledSafe }`), which needed one more excluded name every time a
   // review found the next authority key it had not thought of (#359 round 1,
@@ -484,7 +497,14 @@ function buildImportedMetadata(
     // inside them gets the same credential redaction as title and
     // observations (a bundle is a file anyone may have edited). Only string
     // values change; numbers, booleans and structure are untouched.
-    if (IMPORTABLE_METADATA_KEYS.has(key)) bundledSafe[key] = redactTextValues(value);
+    if (IMPORTABLE_METADATA_KEYS.has(key)) {
+      bundledSafe[key] = redactTextValues(value);
+    } else if (FRESH_VALIDATED_METADATA_KEYS.has(key)) {
+      // New entities go through the validators below. Existing ones retain local authority.
+      if (!args.isNewEntity) args.onMetadataDropped('existing_entity');
+    } else {
+      args.onMetadataDropped('not_importable');
+    }
   }
 
   // FOUR AUTHORITY keys get a narrow, EXPLICIT restore exception, all only
@@ -539,6 +559,10 @@ function buildImportedMetadata(
     ? validateFreshReplacedHistory(freshReplacedHistory.map(redactVersionText))
     : null;
   if (freshReplacedHistory && !freshReplacedHistorySafe) args.onHistoryDropped();
+  if (args.isNewEntity && Object.hasOwn(bundled, 'forgotten_observation_hashes') && !freshForgottenHashes) args.onMetadataDropped('invalid');
+  if (args.isNewEntity && Object.hasOwn(bundled, 'pin') && !freshPin) args.onMetadataDropped('invalid');
+  if (args.isNewEntity && Object.hasOwn(bundled, 'signal_score') && freshSignalScore === null) args.onMetadataDropped('invalid');
+  if (args.isNewEntity && Object.hasOwn(bundled, 'replaced_history') && !freshReplacedHistorySafe) args.onMetadataDropped('invalid');
 
   // `--trust` on an `append` to an entity that already existed: the owner
   // decision (#407) is "leave the existing entity's trust exactly as it
@@ -861,6 +885,9 @@ export function importMemories(args: ImportInput, options?: { trust?: boolean; o
   let restored = 0;
   /** Of `imported`, how many were stamped trusted. */
   let trusted = 0;
+  /** New rows the bundle itself marked archived. */
+  let archivedImported = 0;
+  let droppedMetadata = { not_importable: 0, invalid: 0, existing_entity: 0 };
   const errors: string[] = [];
   /** Relations whose target is not in the bundle and not already stored. */
   const skippedRelations: string[] = [];
@@ -884,6 +911,7 @@ export function importMemories(args: ImportInput, options?: { trust?: boolean; o
       // The outer transaction makes the composition atomic; the returned
       // outcome keeps JS counters and pending relations outside that boundary
       // so they describe committed units only.
+      const nextDroppedMetadata = { ...droppedMetadata };
       const outcome = db.transaction(() => {
         const existing = kg.getEntity(entity.name);
         // The import never read a title, because the export never wrote one —
@@ -928,8 +956,9 @@ export function importMemories(args: ImportInput, options?: { trust?: boolean; o
         }));
         // `ownBackup` keeps the exporter's own verdict per row: only a row
         // that was not untrusted when exported becomes trusted.
-        const rowTrust = trust
-          || (ownBackup && (entity as { metadata?: { trust?: unknown } }).metadata?.trust !== 'untrusted');
+        const archivedInBundle = !existing && (entity as { status?: unknown }).status === 'archived';
+        const rowTrust = !archivedInBundle && (trust
+          || (ownBackup && (entity as { metadata?: { trust?: unknown } }).metadata?.trust !== 'untrusted'));
         const importedMetadata = buildImportedMetadata(existing?.metadata as EntityMetadata | undefined, {
           bundled: (entity as { metadata?: Record<string, unknown> }).metadata,
           exportedAt: args.data.exported_at,
@@ -940,6 +969,7 @@ export function importMemories(args: ImportInput, options?: { trust?: boolean; o
           onHistoryDropped: () => errors.push(
             `${entity.name}: imported without its replaced_history, which no longer fits its size limits once credentials in it are redacted`,
           ),
+          onMetadataDropped: (reason) => { nextDroppedMetadata[reason]++; },
         });
         if (existing) {
           // createEntity owns the local move record. Do not merge its older
@@ -1099,7 +1129,7 @@ export function importMemories(args: ImportInput, options?: { trust?: boolean; o
             // One writer, one format.
             setCreatedAt.run(new Date(bundledMs).toISOString().replace('T', ' ').slice(0, 19), entity.name);
           }
-          if ((entity as { status?: unknown }).status === 'archived') {
+          if (archivedInBundle) {
             kg.archiveEntity(entity.name);
           }
         }
@@ -1109,6 +1139,7 @@ export function importMemories(args: ImportInput, options?: { trust?: boolean; o
           overwritten: Boolean(existing),
           restored: existing?.archived === true,
           trusted: rowTrust,
+          archived: archivedInBundle,
           // Relations are DEFERRED to a second pass. Return them only after
           // this transaction commits; queuing them in the transaction body
           // would leave JS state behind after SQLite rolls back.
@@ -1116,6 +1147,7 @@ export function importMemories(args: ImportInput, options?: { trust?: boolean; o
         } as const;
       }).immediate();
 
+      if (outcome.kind === 'imported' || outcome.kind === 'appended') droppedMetadata = nextDroppedMetadata;
       if (outcome.kind === 'skipped') skipped++;
       else if (outcome.kind === 'keptArchived') keptArchived++;
       else if (outcome.kind === 'restored') restored++;
@@ -1130,6 +1162,7 @@ export function importMemories(args: ImportInput, options?: { trust?: boolean; o
         if (outcome.overwritten) overwritten++;
         if (outcome.restored) restored++;
         if (outcome.trusted) trusted++;
+        if (outcome.archived) archivedImported++;
       }
     } catch (err) {
       // A write refused because the data folder is read-only is not a problem with this entity: every entity will be
@@ -1168,5 +1201,5 @@ export function importMemories(args: ImportInput, options?: { trust?: boolean; o
     }
   }
 
-  return { imported, overwritten, skipped, appended, kept_archived: keptArchived, restored, trusted, errors, skipped_relations: skippedRelations };
+  return { imported, overwritten, skipped, appended, kept_archived: keptArchived, restored, trusted, archived_imported: archivedImported, dropped_metadata: droppedMetadata, errors, skipped_relations: skippedRelations };
 }

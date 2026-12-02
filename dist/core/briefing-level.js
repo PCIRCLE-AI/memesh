@@ -26,7 +26,7 @@ function truncateToSerializedBound(codePoints) {
     }
     return JSON.stringify(`${codePoints.slice(0, kept).join('')}…`);
 }
-function describeInvalidValue(value) {
+export function describeInvalidValue(value) {
     if (typeof value === 'string') {
         if (value.length <= INVALID_VALUE_SERIALIZED_MAX) {
             const whole = JSON.stringify(value);

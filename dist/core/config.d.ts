@@ -1,7 +1,7 @@
 export { SESSION_LIMIT_MIN, SESSION_LIMIT_MAX, isSessionLimitInRange } from './session-limit.js';
 export interface MeMeshConfig {
     autoCapture?: boolean;
-    sessionLimit?: number;
+    sessionLimit?: unknown;
     autoUpdate?: 'off' | 'patch' | 'minor' | 'major';
     updateCheck?: boolean;
     promptRecall?: boolean;
@@ -10,6 +10,7 @@ export interface MeMeshConfig {
 }
 export declare const RETIRED_CONFIG_KEYS: readonly ["llm", "llmFallbacks", "embedder", "language", "transcriptMining"];
 export type RetiredConfigKey = typeof RETIRED_CONFIG_KEYS[number];
+export { CONFIG_FILE_MAX_BYTES } from './config-document.js';
 export type ConfigReadState = 'ok' | 'absent' | 'unreadable';
 export interface ConfigReadResult {
     config: MeMeshConfig;

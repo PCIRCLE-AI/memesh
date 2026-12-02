@@ -48,13 +48,13 @@
     },
     {
       "path": "scripts/hooks/_generated/agent-scope-id.js",
-      "sha256": "c531ae4cbf809d98baf8fdb4bb7cc22acab04c161e47e16ca1b37814ea1faa39",
-      "bytes": 2709
+      "sha256": "5edd776113177184d2e324cca7cb391de26d101fdc907ce8c474a6a4ec18d258",
+      "bytes": 2988
     },
     {
       "path": "scripts/hooks/_generated/bash-edited-paths.js",
-      "sha256": "3910f03df31ca691fbc1c1d96ada8d20a5d02977d03da106a03d4b0241a9a587",
-      "bytes": 2648
+      "sha256": "81971c1ecca4c0de9eb84fd85c49dd8bab697002c239879ee334add6eb9d33ad",
+      "bytes": 2774
     },
     {
       "path": "scripts/hooks/_generated/briefing-index.js",
@@ -63,8 +63,8 @@
     },
     {
       "path": "scripts/hooks/_generated/briefing-level.js",
-      "sha256": "74a1ae2c2125d51038c2700e829d91de2aeb4d0673e7fb59a7850d733724102c",
-      "bytes": 3595
+      "sha256": "2112ff35a0dc2da371f40af81b8203702ea9b4ec9e8628bfdffd96ee61d07600",
+      "bytes": 3602
     },
     {
       "path": "scripts/hooks/_generated/briefing-pools.js",
@@ -78,8 +78,8 @@
     },
     {
       "path": "scripts/hooks/_generated/capture-liveness.js",
-      "sha256": "b43454c385efc37741dd970508631a70752ce7076f5f2c4a35dfaa9caad09329",
-      "bytes": 26797
+      "sha256": "adeed62a53fa5e80acf0520458a6f18c1e0763c06b72f7d81faeb93d8681904e",
+      "bytes": 29475
     },
     {
       "path": "scripts/hooks/_generated/citation-rule.js",
@@ -90,6 +90,11 @@
       "path": "scripts/hooks/_generated/codex-session-principal.js",
       "sha256": "f9ccb8233d4a5f36549b0889f8d4a871fe0a8318ecca29de5a62628255ac8c48",
       "bytes": 754
+    },
+    {
+      "path": "scripts/hooks/_generated/config-document.js",
+      "sha256": "e4c760978590eaaa21183666abf06c2a330a2f5a9ebf4a2f3a3d7cbcc7e00936",
+      "bytes": 1386
     },
     {
       "path": "scripts/hooks/_generated/continuation.js",
@@ -128,8 +133,8 @@
     },
     {
       "path": "scripts/hooks/_generated/guards.js",
-      "sha256": "c785d8c17b8d6306f85575b7a0e711289be7c17db08c5c16bf2fad048c77e2df",
-      "bytes": 4047
+      "sha256": "a722d0ed8e30774ad1e2beb16812333c7ca5207a02bf20713c15190d9c0fe124",
+      "bytes": 8786
     },
     {
       "path": "scripts/hooks/_generated/host-transcript.js",
@@ -188,8 +193,8 @@
     },
     {
       "path": "scripts/hooks/_generated/schema.js",
-      "sha256": "448eb5aa06dfaa0499d53d8760038691a244e3a25c4160adee4e65303022a171",
-      "bytes": 15419
+      "sha256": "02b5861fa5f3692d88d175246f8a06d08e22f904717a12a9ceb2ee81503d1708",
+      "bytes": 16139
     },
     {
       "path": "scripts/hooks/_generated/scoring.js",
@@ -208,8 +213,8 @@
     },
     {
       "path": "scripts/hooks/_generated/session-limit.js",
-      "sha256": "e331230166b3ef826c97ee56c4379e1eb1009179f526c23b3f24ea3f2d6c72e8",
-      "bytes": 2803
+      "sha256": "8a0419a86b106def43ebd31c570c0e2e27546afca4ac60b1ce87ed24db250017",
+      "bytes": 3018
     },
     {
       "path": "scripts/hooks/_generated/sqlite.js",
@@ -248,18 +253,18 @@
     },
     {
       "path": "scripts/hooks/_generated/work-topology.js",
-      "sha256": "bacd9a2dba2537cf354d4e8c6d005cfcc4ecae81761406d4af3312c5dc2bd903",
-      "bytes": 17097
+      "sha256": "0415da742e02631560f7aefe6389bf9f9128a34a1d2877fe4814292336dfce93",
+      "bytes": 17380
     },
     {
       "path": "scripts/hooks/_shared.js",
-      "sha256": "35607a32d4f53240871779d035a2d7b95039e91f45ca2e32c2d4f0b8c364b478",
-      "bytes": 127269
+      "sha256": "cc5a60893957cc8990e8d86001ef9858aa351d3183f01bf5a0ceafc95f0c310a",
+      "bytes": 127736
     },
     {
       "path": "scripts/hooks/_stop-notes.js",
-      "sha256": "beb15ead534bbbcc28a83e4d804406fd4f77d15b9d604b337f47c80cfe9ed6c7",
-      "bytes": 15889
+      "sha256": "10ccf284b0e157ac26e731bd1d4ee68e776de517678cd77ce1b340d3315d3182",
+      "bytes": 16111
     },
     {
       "path": "scripts/hooks/auto-update-runner.mjs",
@@ -278,8 +283,8 @@
     },
     {
       "path": "scripts/hooks/guard-check.js",
-      "sha256": "2221fadfb43c16bfb6e57f8595195dd296f987fd93da417bdde347838790266c",
-      "bytes": 4929
+      "sha256": "4b35bc84e99f0281636ca9e1ef60cf8f55136d16ab839f4648f7196a1e7bea2a",
+      "bytes": 4933
     },
     {
       "path": "scripts/hooks/messages.js",
@@ -288,13 +293,13 @@
     },
     {
       "path": "scripts/hooks/post-commit.js",
-      "sha256": "249de7640191fa0f7d3173ac56c165a6dcb3fd31a8c3b0c696bde87874f9c68a",
-      "bytes": 21796
+      "sha256": "44fcd68ccf5512cbf90668d591997eb617c2f9e9dd18dce3d764a3e1b967cde1",
+      "bytes": 22991
     },
     {
       "path": "scripts/hooks/pre-edit-recall.js",
-      "sha256": "134b4654400b30078187f46c58b32d50e5f5157c8a9af3f535cdc85f3bc1f5ab",
-      "bytes": 42184
+      "sha256": "41f4f003464b4bd0065b5b505c20a0c2eb285890a9117dcb13355bf127330f24",
+      "bytes": 42188
     },
     {
       "path": "scripts/hooks/prompt-recall.js",
@@ -303,8 +308,8 @@
     },
     {
       "path": "scripts/hooks/session-start.js",
-      "sha256": "30f6e9562e5ae3fe3e536509416b17694e7cd8afedcce2d68fe8c47362938cc5",
-      "bytes": 98431
+      "sha256": "680f6fe54ab839b6a06faff21a96af4e36914e9b32ce26d0ece2341db8f8d5ee",
+      "bytes": 98815
     },
     {
       "path": "scripts/hooks/session-summary.js",

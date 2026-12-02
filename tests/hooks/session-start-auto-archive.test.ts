@@ -6,6 +6,8 @@ import path from 'path';
 import { openDatabase, closeDatabase, getDatabase } from '../../src/db.js';
 import { KnowledgeGraph } from '../../src/knowledge-graph.js';
 import { AUTO_CAPTURE_TAG } from '../../src/core/types.js';
+import { SKIP_REASONS, parseHookOutcomes, summarizeHookOutcomes } from '../../src/core/capture-liveness.js';
+import { MemeshDatabase } from '../../src/storage/sqlite.js';
 
 const HOOK = path.resolve('scripts/hooks/session-start.js');
 const CLI = path.resolve('dist/transports/cli/cli.js');
@@ -113,5 +115,21 @@ describe('Feature: session start archives unused auto-captured memories and doct
     expect(check?.summary).toContain('Cannot tell when it last ran');
     expect(check?.summary).toContain('unreadable');
     expect(check?.summary).not.toContain('Has not run yet');
+  });
+
+  it('records a non-error skip when the database lock defers maintenance, then retries', () => {
+    seed();
+    const holder = new MemeshDatabase(dbPath);
+    try {
+      holder.exec('BEGIN IMMEDIATE');
+      startSession('arch-locked');
+    } finally {
+      holder.close();
+    }
+    const ledger = fs.readFileSync(path.join(home, '.memesh', 'hook-outcomes.jsonl'), 'utf8');
+    const activity = summarizeHookOutcomes(parseHookOutcomes(ledger)).find(row => row.hook === 'session-start');
+    expect(activity?.lastSkipReason).toBe(SKIP_REASONS.noiseMaintenanceLocked);
+    expect(doctorCheck()?.summary).toContain('Has not run yet');
+    expect(startSession('arch-retry').stderr).toContain('archived 1 auto-captured memory');
   });
 });

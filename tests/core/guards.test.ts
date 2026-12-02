@@ -5,10 +5,12 @@
  * the wired halves are pinned in tests/core/lesson-guards.test.ts (dreamer)
  * and tests/hooks/guard-check.test.ts (spawned hooks).
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { Script } from 'node:vm';
 import {
   validateGuardSpec,
   matchingGuards,
+  GuardMatchError,
   guardFromMetadata,
   GUARD_BENIGN_PROBES,
   type GuardSpec,
@@ -37,6 +39,32 @@ describe('validateGuardSpec', () => {
     expect(validateGuardSpec({ ...valid, pattern: 'rm -' }).join(' ')).toContain('6–200 chars');
     expect(validateGuardSpec({ ...valid, pattern: '([a-z]+' }).join(' ')).toContain('does not compile');
     expect(validateGuardSpec({ ...valid, pattern: '(x)?(y)?' }).join(' ')).toContain('matches the empty string');
+  });
+
+  it('rejects repeated groups without running a hostile match', () => {
+    const errors = validateGuardSpec({
+      ...valid,
+      pattern: '(a+)+$',
+      should_match: ['aaaa', 'aa'],
+      should_not_match: ['xyz', 'git status'],
+    });
+    expect(errors.join(' ')).toContain('repeats a group without a maximum');
+  });
+
+  it('bounds the amount of validation evidence', () => {
+    expect(validateGuardSpec({ ...valid, should_match: ['a'.repeat(1025), 'git checkout -- x'] }).join(' '))
+      .toContain('at most 1024 chars');
+  });
+
+  it('turns a controlled VM timeout during validation into a rejection', () => {
+    const timeout = vi.spyOn(Script.prototype, 'runInNewContext').mockImplementationOnce(() => {
+      throw { code: 'ERR_SCRIPT_EXECUTION_TIMEOUT' };
+    });
+    try {
+      expect(validateGuardSpec(valid)).toContain('pattern takes too long to validate safely');
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it('rejects a pattern broad enough to fire on routine work', () => {
@@ -94,6 +122,33 @@ describe('matchingGuards', () => {
 
   it('empty haystack fires nothing', () => {
     expect(matchingGuards(guards, 'Bash', '').length).toBe(0);
+  });
+
+  it('skips oversized input as one diagnosed guard evaluation', () => {
+    const calls: unknown[] = [];
+    const guards: ActiveGuard[] = [
+      { lessonId: 5, tool: 'Bash', pattern: '^safe$', message: 'end anchor', action: 'warn' },
+      { lessonId: 6, tool: 'Bash', pattern: 'safe', message: 'ordinary guard', action: 'warn' },
+    ];
+    const matches = matchingGuards(guards, 'Bash', `safe${'x'.repeat(64 * 1024)}`, (_guard, error) => calls.push(error));
+    expect(matches).toEqual([]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toBeInstanceOf(GuardMatchError);
+    expect((calls[0] as GuardMatchError).code).toBe('input_too_long');
+  });
+
+  it('records a controlled VM timeout for a stored guard with a stable code', () => {
+    const timeout = vi.spyOn(Script.prototype, 'runInNewContext').mockImplementationOnce(() => {
+      throw { code: 'ERR_SCRIPT_EXECUTION_TIMEOUT' };
+    });
+    const calls: unknown[] = [];
+    try {
+      expect(matchingGuards([guards[0]], 'Bash', 'git add -A', (_guard, error) => calls.push(error))).toEqual([]);
+      expect(calls).toHaveLength(1);
+      expect((calls[0] as GuardMatchError).code).toBe('match_timeout');
+    } finally {
+      timeout.mockRestore();
+    }
   });
 });
 

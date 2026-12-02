@@ -557,7 +557,7 @@ app.post('/v1/why', (req, res) => handlePost(WhyBody, req, res, async (data) => 
 }));
 const ConfigReadBody = z.object({
     autoCapture: z.boolean().optional(),
-    sessionLimit: z.number().optional(),
+    sessionLimit: z.unknown().optional(),
     autoUpdate: z.enum(['off', 'patch', 'minor', 'major']).optional(),
     setupCompleted: z.boolean().optional(),
     briefing: z.unknown().optional(),

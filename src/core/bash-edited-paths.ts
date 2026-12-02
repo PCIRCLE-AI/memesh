@@ -78,7 +78,9 @@ export function bashEditedPaths(cmd: unknown): string[] {
     /(?:^|[^<])>\s*"?([^\s"'>|&;]+)"?\s*<<\s*['"]?\w+['"]?/g,
     /\bcat\s*>\s*"?([^\s"'>|&;]+)"?/g,
     /\btee\s+(?:-a\s+)?"?([^\s"'>|&;]+)"?/g,
-    /\bsed\s+-i(?:\s+'')?\s+(?:'[^']*'|"[^"]*")\s+"?([^\s"'>|&;]+)"?/g,
+    // BSD sed uses `-i ''`; GNU also accepts `-i`, `-i.bak`, and an unquoted script.
+    // Both accept a regex-mode flag between the in-place option and script.
+    /\bsed[ \t]+-i[^\s;&|]*(?:[ \t]+(?:''|""))?(?:[ \t]+(?:-E|-r|--regexp-extended))*[ \t]+(?:(?:-e|-f)[ \t]+)?(?:'[^'\n]+'|"[^"\n]+"|(?!-)[^\s'";&|]+)[ \t]+"?(?!-)([^\s"'<>|&;]+)"?(?=$|[\s;&|])/g,
     /Path\(\s*['"]([^'"]+)['"]\s*\)\s*\.write_text\(/g,
     /writeFileSync\(\s*['"]([^'"]+)['"]/g,
   ]) {

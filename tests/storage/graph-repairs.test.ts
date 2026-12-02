@@ -341,6 +341,11 @@ describe('#240 — a false "0 files edited" beside a Bash write is retracted', (
       'Command: npm test 2>&1 | tee /tmp/t.log && echo done | tee CHANGELOG.md',
       "Command: cat > /dev/null <<EOF && cat > src/real.ts <<EOF",
       "Command: sed -i '' 's/a/b/' /tmp/x && sed -i '' 's/c/d/' src/real.ts",
+      "Command: sed -i '' s/a/b/g notes.md",
+      'Command: sed -i s/a/b/g notes.md',
+      "Command: sed -i '' -E s/a/b/g notes.md",
+      "Command: sed -i -E 's/a/b/g' notes.md",
+      'Command: sed -i --regexp-extended s/a/b/g notes.md',
       "Command: cat > src/a.ts <<'EOF'",
       "Command: sed -i 's/a/b/' src/a.ts",
       'Command: echo x | tee CHANGELOG.md',
@@ -348,6 +353,7 @@ describe('#240 — a false "0 files edited" beside a Bash write is retracted', (
       "Command: node -e \"require('fs').writeFileSync('x.json', '{}')\"",
     ]) expect(bashWritesFiles(cmd), cmd).toBe(true);
     for (const cmd of [
+      "Command: sed -i -E 's/a/b/g notes.md",
       "Command: python3 - <<'PY'",
       'Command: psql <<EOF',
       'Command: npm test 2>&1 | tee /tmp/t.log',

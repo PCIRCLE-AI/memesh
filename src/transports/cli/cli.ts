@@ -326,6 +326,19 @@ export function isPromptAbort(err: unknown): boolean {
   return err instanceof Error && err.name === 'AbortError';
 }
 
+/** A closed terminal is a declined confirmation, never an uncaught stack. */
+async function confirmationAnswer(
+  rl: Pick<import('node:readline/promises').Interface, 'question'>,
+  prompt: string,
+): Promise<string | null> {
+  try {
+    return (await rl.question(prompt)).trim().toLowerCase();
+  } catch (err) {
+    if (isPromptAbort(err)) return null;
+    throw err;
+  }
+}
+
 /** Write a host config once, without a check-then-create race. */
 export function createHostConfigAtomically(
   host: string,
@@ -977,14 +990,10 @@ program
         }
         const { createInterface } = await import('node:readline/promises');
         const rl = createInterface({ input: process.stdin, output: process.stdout });
-        let answer = '';
-        try {
-          answer = (await rl.question(`Trust the notes in ${opts.notes}? Their memories will be injected into new sessions like your own. Only do this for a folder you wrote yourself. [y/N] `)).trim().toLowerCase();
-        } catch (err) {
-          if (!isPromptAbort(err)) throw err;
-        } finally {
-          rl.close();
-        }
+        const answer = await confirmationAnswer(
+          rl,
+          `Trust the notes in ${opts.notes}? Their memories will be injected into new sessions like your own. Only do this for a folder you wrote yourself. [y/N] `,
+        ).finally(() => rl.close());
         if (answer !== 'y' && answer !== 'yes') {
           console.log('Not trusted — nothing was written.');
           process.exit(1);
@@ -1103,20 +1112,12 @@ program
           }
           const { createInterface } = await import('node:readline/promises');
           const rl = createInterface({ input: process.stdin, output: process.stdout });
-          let answer = '';
-          try {
-            answer = (await rl.question(
-              // Not "all N" — N is every row the file names, some of which
-              // this run may skip or leave archived rather than trust.
-              `Trust the ${memories(bundleEntities.length)} in ${file}? They will be injected into new sessions like your own. Only do this for your own backup. [y/N] `,
-            )).trim().toLowerCase();
-          } catch (err) {
-            if (!isPromptAbort(err)) throw err;
-            // Ctrl-D (EOF): read as "no answer", same as any typed non-y/yes
-            // reply — never any other error, which must surface instead.
-          } finally {
-            rl.close();
-          }
+          const answer = await confirmationAnswer(
+            rl,
+            // Not "all N" — N is every row the file names, some of which
+            // this run may skip or leave archived rather than trust.
+            `Trust the ${memories(bundleEntities.length)} in ${file}? They will be injected into new sessions like your own. Only do this for your own backup. [y/N] `,
+          ).finally(() => rl.close());
           if (answer !== 'y' && answer !== 'yes') {
             console.log('Not trusted — nothing was written.');
             process.exit(1);
@@ -1150,13 +1151,16 @@ program
       if (result.skipped > 0) {
         console.log(`Skipped: ${memories(result.skipped)} already here, left as they are.`);
       }
-      const untrusted = result.imported - result.trusted;
+      const untrusted = result.imported - result.trusted - result.archived_imported;
+      if (result.archived_imported > 0) {
+        console.log(`Imported archived and untrusted: ${memories(result.archived_imported)}.`);
+      }
       if (opts.trust) {
         // Everything else about this run (skipped, kept archived, appended)
         // is already on the lines above — this adds only what THOSE lines
         // don't say: an appended row kept whatever trust it already had,
         // never gained `trusted-import`.
-        let line = `Trusted: ${result.imported}${overwriteNote}.`;
+        let line = `Trusted: ${result.trusted}${overwriteNote}.`;
         if (result.appended > 0) line += ` ${memories(result.appended)} appended kept their own trust.`;
         console.log(line);
       } else {
@@ -1177,13 +1181,14 @@ program
           // import; an `appended` row now holds local text the file never
           // had. Suggesting the same command for those would offer to
           // destroy data it never touched, in the name of trusting it.
-          const wouldAlsoReplace = result.skipped + result.appended;
+          const restoredWithoutReplacing = opts.merge === 'skip' ? result.restored : 0;
+          const wouldAlsoReplace = result.skipped + result.appended + restoredWithoutReplacing;
           if (signature === 'valid') {
             line += ' They were untrusted when exported, so they stay that way.';
-          } else if (wouldAlsoReplace === 0) {
-            line += ` If this file is your own backup, run: memesh import ${shellQuoteIfNeeded(file)}${describeImportFlags(cmd, opts, 'overwrite')} --trust`;
-          } else {
+          } else if (wouldAlsoReplace > 0) {
             line += ` (--trust --merge overwrite not suggested: it would also replace ${memories(wouldAlsoReplace)} already here.)`;
+          } else if (result.archived_imported === 0) {
+            line += ` If this file is your own backup, run: memesh import ${shellQuoteIfNeeded(file)}${describeImportFlags(cmd, opts, 'overwrite')} --trust`;
           }
           console.log(line);
         }
@@ -1192,7 +1197,7 @@ program
         }
       }
       if (result.restored > 0) {
-        console.log(`Restored: ${memories(result.restored)} you archived (forgot), active again.`);
+        console.log(`Restored: ${memories(result.restored)} active again.`);
       }
       // Said on stdout, with the way back: the entities are unchanged, so
       // nothing else in the output would tell the user the file named them.
@@ -1200,7 +1205,16 @@ program
       if (result.kept_archived > 0) {
         const merge = cmd.getOptionValueSource('merge') === 'cli' ? ` --merge ${opts.merge}` : '';
         const namespace = cmd.getOptionValueSource('namespace') === 'cli' ? ` --namespace ${opts.namespace}` : '';
-        console.log(`Kept archived: ${memories(result.kept_archived)} you archived (forgot), left alone. To restore, run: memesh import ${shellQuoteIfNeeded(file)}${merge}${namespace} --restore-archived`);
+        console.log(`Kept archived: ${memories(result.kept_archived)}. To restore, run: memesh import ${shellQuoteIfNeeded(file)}${merge}${namespace} --restore-archived`);
+      }
+      const metadataDropped = result.dropped_metadata;
+      const metadataDropSummary = [
+        metadataDropped.not_importable > 0 ? `${metadataDropped.not_importable} not importable` : '',
+        metadataDropped.invalid > 0 ? `${metadataDropped.invalid} invalid` : '',
+        metadataDropped.existing_entity > 0 ? `${metadataDropped.existing_entity} protected by existing local memory` : '',
+      ].filter(Boolean);
+      if (metadataDropSummary.length > 0) {
+        console.error(`Note: metadata left out (${metadataDropSummary.join(', ')}).`);
       }
       // Named, not merely counted, and on stderr — a relation the restore
       // could not rebuild is information the user lost, and the only way to
@@ -1616,11 +1630,13 @@ program
     }
 
     let failed = false;
+    let inputClosed = false;
     let hooksWritten = false;
     for (const st of pending) {
       for (const action of st.actions) {
         if (!confirmAll && rl) {
-          const answer = (await rl.question(`\n[${st.title}] ${action.label} — proceed? [y/N] `)).trim().toLowerCase();
+          const answer = await confirmationAnswer(rl, `\n[${st.title}] ${action.label} — proceed? [y/N] `);
+          if (answer === null) { inputClosed = true; break; }
           if (answer !== 'y' && answer !== 'yes') { console.log('  skipped'); continue; }
         }
         if (action.kind === 'install-hooks') {
@@ -1640,8 +1656,10 @@ program
           else { console.error(`  ❌ ${action.cmd} exited ${r.status ?? 'without running'}${r.stderr ? `: ${r.stderr.trim()}` : ''}`); failed = true; }
         }
       }
+      if (inputClosed) break;
     }
     rl?.close();
+    if (inputClosed) console.log('Input closed — remaining actions were not applied.');
 
     // Verify by re-reading the hosts, not by trusting the actions.
     console.log('\nAfter wiring:');
@@ -2596,10 +2614,12 @@ program
           const { createInterface } = await import('node:readline/promises');
           rl = createInterface({ input: process.stdin, output: process.stdout });
         }
+        let inputClosed = false;
         for (const check of fixable) {
           console.log(`\n${check.label}: ${check.summary}`);
           if (rl) {
-            const answer = (await rl.question(`Apply fix (${check.fixId})? [y/N] `)).trim().toLowerCase();
+            const answer = await confirmationAnswer(rl, `Apply fix (${check.fixId})? [y/N] `);
+            if (answer === null) { inputClosed = true; break; }
             if (answer !== 'y' && answer !== 'yes') { console.log('  skipped'); continue; }
           }
           try {
@@ -2610,6 +2630,7 @@ program
           }
         }
         rl?.close();
+        if (inputClosed) console.log('Input closed — remaining fixes were not applied.');
 
         // The verdict is a fresh doctor run, not trust in the fixes (the
         // inspectors are module-private, so re-run + diff beats an export
@@ -3438,14 +3459,18 @@ program
   .description('Show MeMesh status')
   .option('--cached', 'Use cached update info only (skip fresh npm lookup)')
   .action(async (opts) => {
-    // Every other line below reports on the install channel and
-    // the update check — none of which touch the database — so a corrupt
-    // or unreadable file was invisible here and `status` printed as though
-    // everything were fine. `withDatabase` is the one open every other
-    // command already gets: it names the file and points at
-    // `memesh doctor` for the diagnosis, then exits 1, before this command
-    // prints a single "healthy-looking" line.
-    await withDatabase(() => {});
+    // Status is also the background refresh's observable counterpart. It
+    // must not turn a harmless update check into a schema migration: doctor
+    // already has the read-only probe that distinguishes an older layout
+    // from corruption and supplies the upgrade instruction.
+    const { inspectDatabaseReadOnly } = await import('../../core/doctor.js');
+    const database = inspectDatabaseReadOnly();
+    if (database.kind === 'schema-behind' || database.kind === 'unavailable') {
+      console.error(`[memesh status] ${database.summary}`);
+      console.error(`[memesh status] ${database.fix}`);
+      process.exitCode = 1;
+      return;
+    }
 
     const { getCurrentInstallChannel, getInstallChannelSupport } = await import('../../core/install-channel.js');
     const install = getCurrentInstallChannel({ packageRoot });

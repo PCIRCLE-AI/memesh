@@ -45,6 +45,8 @@ import {
   gitRepoRoot,
 } from './_generated/core-paths.js';
 import { autoCaptureDecision } from './_generated/capture-flag.js';
+import { CONFIG_FILE_MAX_BYTES, readConfigDocument } from './_generated/config-document.js';
+export { CONFIG_FILE_MAX_BYTES } from './_generated/config-document.js';
 export { assembleTopologyBlock, buildReferenceContext, extractCitedMemoryIds, hasBriefingContent, jsonStringLiteral, projectLabel, DEFAULT_TOPOLOGY_BUDGET, GLOBAL_TOPOLOGY_LIMIT, SNIPPET_FETCH_CHARS, TOPOLOGY_CANDIDATE_CAP } from './_generated/work-topology.js';
 export { readRepoState, repoStateLines } from './_generated/repo-state.js';
 export { matchingGuards, guardFromMetadata } from './_generated/guards.js';
@@ -285,6 +287,8 @@ export function importFromPluginRoot(pluginRoot, relativePath) {
 // independently chosen to describe the SAME state, not literally shared.
 export const HOOK_CONFIG_UNREADABLE_REASON =
   'config: config.json exists but could not be read as a settings object — using defaults until the file is fixed';
+export const HOOK_CONFIG_TOO_LARGE_REASON =
+  `config: config.json exceeds the ${CONFIG_FILE_MAX_BYTES}-byte limit — using defaults until the file is reduced`;
 
 /**
  * Read ~/.memesh/config.json directly, with a classification of whether the
@@ -309,14 +313,15 @@ export const HOOK_CONFIG_UNREADABLE_REASON =
  *
  * @param {NodeJS.ProcessEnv} [_env=process.env] - kept for signature
  *   compatibility (env was the prior MEMESH_DB_PATH source); ignored.
- * @returns {{ config: Record<string, any>, state: 'ok' | 'absent' | 'unreadable' }}
+ * @returns {{ config: Record<string, any>, state: 'ok' | 'absent' | 'unreadable', reason?: 'too_large' }}
  */
 export function readHookConfigResult(_env = process.env) {
   const path = join(memeshDir(), 'config.json');
   if (!existsSync(path)) return { config: {}, state: 'absent' };
   try {
-    const raw = readFileSync(path, 'utf8');
-    const parsed = JSON.parse(raw);
+    const document = readConfigDocument(path);
+    if (document.kind === 'too_large') return { config: {}, state: 'unreadable', reason: 'too_large' };
+    const parsed = JSON.parse(document.text);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return { config: parsed, state: 'ok' };
     }

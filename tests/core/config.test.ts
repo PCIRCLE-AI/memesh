@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   ConfigUnreadableError,
+  CONFIG_FILE_MAX_BYTES,
   findRetiredConfigKeys,
   getConfigDir,
   getConfigPath,
@@ -187,14 +188,14 @@ describe('FTS-only config', () => {
     expect(rawConfig()).toEqual({ llm: { provider: 'ollama' }, autoUpdate: 'major' });
   });
 
-  it('does not expose malformed retained values', () => {
+  it('passes the raw sessionLimit to its resolver and filters other malformed settings', () => {
     fs.writeFileSync(getConfigPath(), JSON.stringify({
       autoCapture: 'yes',
       sessionLimit: 'ten',
       autoUpdate: 'automatic',
       setupCompleted: 1,
     }));
-    expect(readConfig()).toEqual({});
+    expect(readConfig()).toEqual({ sessionLimit: 'ten' });
   });
 
   it('hardens the settings directory and file on POSIX systems', () => {
@@ -225,6 +226,12 @@ describe('FTS-only config', () => {
 
   it('rejects a non-object top-level value as unreadable', () => {
     fs.writeFileSync(getConfigPath(), '[]');
+    expect(readConfigResult().state).toBe('unreadable');
+    expect(() => updateConfig({ autoCapture: true })).toThrow(ConfigUnreadableError);
+  });
+
+  it('bounds an oversized config read and refuses to replace it', () => {
+    fs.writeFileSync(getConfigPath(), Buffer.alloc(CONFIG_FILE_MAX_BYTES + 1, 0x20));
     expect(readConfigResult().state).toBe('unreadable');
     expect(() => updateConfig({ autoCapture: true })).toThrow(ConfigUnreadableError);
   });

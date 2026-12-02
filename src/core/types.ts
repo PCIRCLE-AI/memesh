@@ -432,6 +432,11 @@ export interface ImportResult {
   /** Of `imported`, how many were stamped trusted (CLI `--trust` or a
    *  verified own backup). */
   trusted: number;
+  /** New rows the bundle itself marked archived. They stay untrusted until a
+   * later explicit restore/import changes their trust. */
+  archived_imported: number;
+  /** Bounded counts of bundle metadata the import intentionally did not use. */
+  dropped_metadata: { not_importable: number; invalid: number; existing_entity: number };
   errors: string[];
   /**
    * Relations whose target is in neither the bundle nor the graph, as

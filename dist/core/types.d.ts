@@ -172,6 +172,12 @@ export interface ImportResult {
     kept_archived: number;
     restored: number;
     trusted: number;
+    archived_imported: number;
+    dropped_metadata: {
+        not_importable: number;
+        invalid: number;
+        existing_entity: number;
+    };
     errors: string[];
     skipped_relations: string[];
 }

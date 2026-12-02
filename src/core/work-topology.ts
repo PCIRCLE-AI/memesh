@@ -292,8 +292,11 @@ export interface TopologyEntity {
  * doc comment for why (#374).
  */
 export function topologyLine(entity: TopologyEntity, maxChars: number): string {
-  const title = entity.title?.trim();
-  const snippet = entity.snippet?.trim();
+  // A legacy title made only of controls is no display title; fall back to its
+  // observation. Keep nonempty source text intact until the final sanitizer so
+  // the established one-space-per-control-run rendering stays unchanged.
+  const title = entity.title?.trim() && stripControlChars(entity.title).trim() ? entity.title.trim() : undefined;
+  const snippet = entity.snippet?.trim() && stripControlChars(entity.snippet).trim() ? entity.snippet.trim() : undefined;
   // session-summary/pre-compact store titles as `<label>~<32 hex>: …` (the
   // routing hash from getProjectName()); it means nothing in prose (#409).
   //
@@ -904,7 +907,9 @@ const PROJECT_ID_HASH_SUFFIX = /~[0-9a-f]{32}$/;
  */
 export function projectLabel(projectId: string): string {
   const label = projectId.replace(PROJECT_ID_HASH_SUFFIX, '');
-  return label === '' ? projectId : label;
+  // Old rows and directory names predate scope validation. Render safely without
+  // changing the id used for routing and lookup.
+  return stripControlChars(label === '' ? projectId : label);
 }
 
 /** A value as a JSON string literal, for model-facing text: the quotes, backslashes and line breaks of a value such
@@ -914,7 +919,10 @@ export function projectLabel(projectId: string): string {
  *  is data, not an instruction, and this does not make arbitrary text safe to inject. A plain name renders as
  *  `"name"`, unchanged. */
 export function jsonStringLiteral(value: string): string {
-  return JSON.stringify(String(value)).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+  // JSON already escapes C0 controls. It leaves C1 and bidi formatting literal,
+  // so neutralize only those display controls while preserving the routing id.
+  return JSON.stringify(String(value).replace(/[\x7f-\x9f\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]+/g, ' '))
+    .replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 }
 
 /**

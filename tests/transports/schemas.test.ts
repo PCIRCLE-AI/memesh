@@ -62,6 +62,12 @@ describe('RememberSchema', () => {
     expect(result.success).toBe(false);
   });
 
+  it('keeps ordinary Unicode names while neutralizing controls and bidi formatting', () => {
+    const result = RememberSchema.safeParse({ name: '記憶\u009b\u202e名稱', type: 'note' });
+    expect(result.success).toBe(true);
+    expect(result.data?.name).toBe('記憶 名稱');
+  });
+
   it('allows an omitted type for the guarded writer to inherit from an existing name', () => {
     const result = RememberSchema.safeParse({ name: 'test' });
     expect(result.success).toBe(true);

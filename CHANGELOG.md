@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- Lesson guards now limit pattern matching time in Bash, Edit and Write hooks. A skipped guard leaves a diagnostic so you can identify the affected lesson.
+- Capture distinguishes database contention and commits made in another worktree from capture failures. Read-only databases skip write repairs.
+- Import reports discarded metadata and distinguishes archived imports from trusted active memories. Setup and repair prompts handle end-of-input cleanly.
+- Configuration reads are size-limited. A mistyped session limit now shows the fallback used at startup.
+
 ## [4.13.1]
 
 - Pair computers over a trusted SSH connection with `memesh network pair`. Repeating a pairing confirms the existing membership.
