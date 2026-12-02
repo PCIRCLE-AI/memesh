@@ -1,0 +1,115 @@
+name: AC58 Windows npm latest registry acceptance
+
+on:
+  push:
+    branches: [codex/ac58-v4130-registry-qa]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-registry:
+    name: Windows npm registry install and update
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.22.3'
+      - name: Verify the published latest package
+        shell: pwsh
+        env:
+          EXPECTED_REVISION: dbbcca98e6e145e7909d6bd2f4d035cb99e7f382
+          NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+          NPM_CONFIG_FUND: 'false'
+          NPM_CONFIG_AUDIT: 'false'
+          MEMESH_AUTO_UPDATE: 'off'
+          MEMESH_SKIP_UPDATE_CHECK: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-Checked($Program, [string[]]$Arguments) {
+            & $Program @Arguments
+            if ($LASTEXITCODE -ne 0) { throw "$Program $($Arguments -join ' ') exited $LASTEXITCODE" }
+          }
+          function Assert-Version($Cli, $Version) {
+            $actual = (Invoke-Checked $Cli @('--version') | Out-String).Trim()
+            if ($actual -ne $Version) { throw "Expected $Version, saw $actual" }
+          }
+          function Assert-Memory($Cli, $Marker) {
+            $result = Invoke-Checked $Cli @('recall', $Marker, '--json') | ConvertFrom-Json
+            if (@($result.entities | Where-Object { $_.observations -contains $Marker }).Count -ne 1) {
+              throw 'Expected exactly one matching stored observation'
+            }
+          }
+
+          $root = Join-Path $env:RUNNER_TEMP "memesh-registry-$env:GITHUB_RUN_ID"
+          $env:HOME = Join-Path $root 'home'
+          $env:USERPROFILE = $env:HOME
+          $env:NPM_CONFIG_CACHE = Join-Path $root 'npm-cache'
+          $env:NPM_CONFIG_USERCONFIG = Join-Path $root 'npmrc'
+          New-Item -ItemType Directory -Force $env:HOME | Out-Null
+          New-Item -ItemType File $env:NPM_CONFIG_USERCONFIG | Out-Null
+          Set-Location $env:HOME
+          $npm = (Get-Command npm.cmd).Source
+          $package = '@pcircle/memesh'
+          $version = '4.13.1'
+          $baseline = '4.13.0'
+          $tags = Invoke-Checked $npm @('view', $package, 'dist-tags', '--json', '--prefer-online') | ConvertFrom-Json
+          if ($tags.latest -ne $version) { throw 'Unexpected npm latest tag: expected 4.13.1' }
+          $gitHead = (Invoke-Checked $npm @('view', "$package@$version", 'gitHead', '--prefer-online') | Out-String).Trim()
+          if ($gitHead -ne $env:EXPECTED_REVISION) { throw "Unexpected npm gitHead $gitHead" }
+          Write-Host "Official npm metadata: latest=$version gitHead=$gitHead"
+
+          $marker = 'ac58windowsregistry' + $env:GITHUB_RUN_ID
+          $env:NPM_CONFIG_PREFIX = Join-Path $root 'upgrade-prefix'
+          $env:MEMESH_DIR = Join-Path $root 'upgrade-data'
+          $cli = Join-Path $env:NPM_CONFIG_PREFIX 'memesh.cmd'
+          Invoke-Checked $npm @('install', '-g', "$package@$baseline", '--prefer-online')
+          Assert-Version $cli $baseline
+          Invoke-Checked $cli @('remember', '--name', 'qa-upgrade', '--type', 'note', '--obs', $marker)
+          Assert-Memory $cli $marker
+          $status = Invoke-Checked $cli @('update') | Out-String
+          if ($status -notmatch 'Updated 4\.13\.0 → 4\.13\.1 \(source verified; database backup: (.+)\)\.') { throw $status }
+          if (-not (Test-Path -LiteralPath $Matches[1] -PathType Leaf)) { throw 'Updater database backup is missing' }
+          Assert-Version $cli $version
+          Assert-Memory $cli $marker
+          Write-Host 'Built-in Windows update from 4.13.0 to latest 4.13.1 preserved existing memory'
+
+          $status = Invoke-Checked $cli @('update') | Out-String
+          if ($status -notmatch 'Already on the newest version for this install \(4\.13\.1\)') { throw $status }
+          Assert-Version $cli $version
+          Assert-Memory $cli $marker
+
+          $launcher = Join-Path $env:NPM_CONFIG_PREFIX 'node_modules/@pcircle/memesh/dist/core/npm-launch.js'
+          $module = ([uri] $launcher).AbsoluteUri
+          $probe = @'
+          import { spawnSync } from "node:child_process";
+          import path from "node:path";
+          const { requireNpmInvocation } = await import(process.argv[1]);
+          const npm = requireNpmInvocation(["--version"]);
+          const expected = path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+          if (npm.command !== process.execPath || npm.args[0] !== expected) {
+            throw new Error("Expected Node to launch the adjacent npm-cli.js directly");
+          }
+          if (spawnSync(npm.command, npm.args, { stdio: "inherit" }).status !== 0) {
+            throw new Error("Product npm launcher did not exit 0");
+          }
+          '@
+          Invoke-Checked node @('--input-type=module', '-e', $probe, $module)
+
+          $result = Invoke-Checked $cli @('update', '--reinstall') | Out-String
+          if ($result -notmatch 'Reinstalled 4\.13\.1 \(source verified; database backup: (.+)\)\.') { throw 'Verified reinstall was not witnessed' }
+          if (-not (Test-Path -LiteralPath $Matches[1] -PathType Leaf)) { throw 'Updater database backup is missing' }
+          Assert-Version $cli $version
+          Assert-Memory $cli $marker
+
+          $env:NPM_CONFIG_PREFIX = Join-Path $root 'fresh-prefix'
+          $env:MEMESH_DIR = Join-Path $root 'fresh-data'
+          Invoke-Checked $npm @('install', '-g', "$package@latest", '--prefer-online')
+          $freshCli = Join-Path $env:NPM_CONFIG_PREFIX 'memesh.cmd'
+          Assert-Version $freshCli $version
+          $freshMarker = $marker + 'fresh'
+          Invoke-Checked $freshCli @('remember', '--name', 'qa-fresh', '--type', 'note', '--obs', $freshMarker)
+          Assert-Memory $freshCli $freshMarker
+          Write-Host 'Fresh Windows install from npm latest: exit 0, 4.13.1, write and readback'

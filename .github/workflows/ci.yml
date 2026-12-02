@@ -1,131 +1,377 @@
-name: AC58 Windows npm next registry staging
+name: CI
 
-# Private staging copy of the dedicated workflow at
-# .github/workflows/ci.yml@25ecbbd913e9728a5394bc7ef8ed385083f40d7f
-# (previous successful run: 46491682111).  Do not dispatch before the exact
-# npm metadata below is visible; this file is next-only, never a latest promotion.
 on:
+  push:
+    # `main` is the only long-lived branch. `develop` used to be listed here
+    # and was deleted along with this line: it had been fast-forwarded from
+    # `main` after every merge and never merged into, so every sync re-tested a
+    # byte-for-byte identical tree — 10 jobs, on a matrix whose slowest leg has
+    # taken over 13 minutes. Free on a public repo (GitHub reports
+    # `billable.duration_ms = 0` for every leg), which is exactly why it went
+    # unnoticed: the currency here is wall-clock feedback time and queue slots,
+    # not money.
+    #
+    # Pull requests are unaffected — the `pull_request` trigger below has no
+    # branch filter, deliberately, so a PR based on another feature branch is
+    # still built and tested.
+    branches: [main]
+  # Every pull request, not only the ones landing on main/develop.
+  #
+  # The filter used to be `branches: [main, develop]`, which reads as "test
+  # what reaches the trunk" and behaves as "skip anything stacked". A PR whose
+  # base is another feature branch got NO Build & Test at all — the review
+  # showed four green checks and none of them had compiled the code. That is
+  # the same defect as a gate that passes on nothing, one level up: work most
+  # likely to need testing (a branch built on unmerged work) was the work
+  # guaranteed not to get it.
+  #
+  # This was found the honest way: by stacking a PR that changed this very
+  # matrix and watching the matrix not run on it.
+  pull_request:
+
+  # Run the whole matrix on any branch, on demand.
+  #
+  # Without this the matrix is unreachable in two states a branch actually
+  # spends time in. A branch with no pull request yet gets nothing, because
+  # the `push` trigger above is filtered to `main`. And a pull request GitHub
+  # considers conflicting gets nothing either: it does not schedule
+  # `pull_request` checks while the merge state is dirty. Measured on #333 —
+  # fifty-five commits sat without a single run, and all twelve checks
+  # scheduled the moment the merge landed and the state turned MERGEABLE. The
+  # platform-specific failures this matrix exists to catch (CRLF, a
+  # clock-bound fixture, a Windows-only path) were therefore unreachable
+  # precisely while the branch was hardest to reason about.
+  #
+  # No inputs: the branch is chosen by the ref the run is dispatched on, and
+  # every job below is unconditional — no job has an `if:` — so a
+  # dispatched run does exactly what a pull request run does, rather than a
+  # quieter subset that would make a green tick mean something different.
+  #
+  # Free here, and that is checked rather than assumed: this repository is
+  # public, and GitHub reports `billable.duration_ms = 0` for every leg
+  # including the two Windows ones, which bill at 2x on private repositories.
   workflow_dispatch:
 
+# Least privilege, stated here rather than inherited.
+#
+# Every other workflow in this directory declares its own; this one did not,
+# so it ran on whatever the repository default happened to be. That default is
+# currently `read`, which is why nothing was wrong — but it is a repository
+# SETTING, changeable in the web UI by anyone with admin rights, with no diff
+# and no review. The workflow that runs untrusted PR code is the last place to
+# depend on a value that can move without a commit.
+#
+# Nothing here needs to write: the jobs install, lint, build, test, and run
+# doctor. Publishing has its own workflow with its own scoped token.
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  windows-registry:
-    name: Windows npm registry install and update
-    runs-on: windows-latest
-    timeout-minutes: 15
+  build-and-test:
+    name: Build & Test (${{ matrix.os }}, Node ${{ matrix.major }})
+    runs-on: ${{ matrix.os }}
+    # Windows runs native ACL checks in the serial suite.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 90 || 40 }}
+    strategy:
+      fail-fast: false
+      # Which runtimes this matrix covers, and why each is here.
+      #
+      #   22 and 24: minimum security patch in each supported line, all OSes.
+      #   26: minimum security patch, exercised on Linux and macOS. Node 26
+      #       Windows remains outside this matrix; do not infer it passed.
+      #
+      # ubuntu/24 also enforces the coverage floor. Coverage runs the same
+      # suite with v8 instrumentation and thresholds, and the numbers do not
+      # differ by OS enough to instrument more than one leg. It used to be a
+      # separate job on this same OS and Node, running the whole suite a
+      # second time; the first `include` entry adds `coverage` to the existing
+      # ubuntu/24 leg (it creates no new leg), so the suite runs once there.
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: ['22.23.5', '24.22.3']
+        include:
+          # Keep required check names stable when the pinned patch versions change.
+          - node: '22.23.5'
+            major: '22'
+          - node: '24.22.3'
+            major: '24'
+          - os: ubuntu-latest
+            node: '24.22.3'
+            coverage: true
+          - os: ubuntu-latest
+            node: '26.13.1'
+            major: '26'
+          - os: macos-latest
+            node: '26.13.1'
+            major: '26'
+
     steps:
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          node-version: '24.22.3'
-      - name: Verify the published next-only package
-        shell: pwsh
+          persist-credentials: false
+          # `check-version-coherence.mjs` asks whether the version `main`
+          # declares was ever tagged, and a default checkout fetches no tags at
+          # all. The check refuses to pass on an empty tag list — "not checked"
+          # is not "no problem found" — so without this it would fail every run
+          # on main rather than silently agree with itself.
+          fetch-tags: true
+          # Measured, against this repository: `git clone --depth 1` brings down
+          # 0 of the 65 `v*` tags. Full history is 24 MB / 1667 commits and
+          # clones in 0.83s, so `fetch-depth: 0` buys certainty for a cost that
+          # does not register next to a 13-minute matrix leg — and it is not a
+          # guess about how `fetch-tags` behaves at depth 1.
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build source and generated artifacts
+        id: build_source
+        run: npm run build
+
+      - name: Windows packaged upgrade
+        if: ${{ runner.os == 'Windows' && matrix.major == '24' }}
         env:
-          EXPECTED_REVISION: dbbcca98e6e145e7909d6bd2f4d035cb99e7f382
-          NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
-          NPM_CONFIG_FUND: 'false'
-          NPM_CONFIG_AUDIT: 'false'
-          MEMESH_AUTO_UPDATE: 'off'
-          MEMESH_SKIP_UPDATE_CHECK: '1'
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: npm run test:packaged:upgrade
+
+      - name: Release gates (the same ones the publish path runs)
+        id: release_gates
+        # `npm run verify:release`, not a hand-listed copy of what it contains.
+        #
+        # This used to enumerate typecheck + version coherence + mirror drift as
+        # separate steps here, while `verify:release` — which publish-npm.yml
+        # and `prepublishOnly` both call — held those PLUS the consumer-tree
+        # dependency audit. The two lists drifted, and the missing one was the
+        # audit, so `npm pack` -> install -> `npm audit` never ran on Windows at
+        # all. That is where `execFileSync('npm')` failing with ENOENT (and then
+        # `npm.cmd` with EINVAL) hid: the script could not run on Windows and
+        # nothing on Windows ran the script.
+        #
+        # One name, so the matrix cannot enforce something different from the
+        # publish path again. Must come after Build — the mirror gate diffs what
+        # the build regenerates.
+        #
+        # Its first command is `npm run lint` (zero warnings), so lint is not a
+        # separate step: that ran the same script twice in every leg.
+        run: npm run verify:release
+
+      - name: Diagnose Windows messages entry timeout
+        if: ${{ failure() && runner.os == 'Windows' && steps.release_gates.outcome == 'failure' }}
+        timeout-minutes: 2
+        run: node scripts/diagnose-windows-messages-entry.mjs
+
+      - name: Windows native boundaries
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.build_source.outcome == 'success' }}
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          function Invoke-Checked($Program, [string[]]$Arguments) {
-            & $Program @Arguments
-            if ($LASTEXITCODE -ne 0) { throw "$Program $($Arguments -join ' ') exited $LASTEXITCODE" }
-          }
-          function Assert-Version($Cli, $Version) {
-            $actual = (Invoke-Checked $Cli @('--version') | Out-String).Trim()
-            if ($actual -ne $Version) { throw "Expected $Version, saw $actual" }
-          }
-          function Assert-Memory($Cli, $Marker) {
-            $result = Invoke-Checked $Cli @('recall', $Marker, '--json') | ConvertFrom-Json
-            if (@($result.entities | Where-Object { $_.observations -contains $Marker }).Count -ne 1) {
-              throw 'Expected exactly one matching stored observation'
-            }
-          }
+          $nativeFailed = $false
+          node scripts/run-tests-isolated.mjs tests/core/windows-permissions.test.ts --testNamePattern compares.split.and.combined.Windows.allows
+          if ($LASTEXITCODE -ne 0) { $nativeFailed = $true }
+          node scripts/run-tests-isolated.mjs tests/core/conversation-message-entry.test.ts --testNamePattern explicit.destination.without.source
+          if ($LASTEXITCODE -ne 0) { $nativeFailed = $true }
+          node scripts/run-tests-isolated.mjs tests/hooks/stop-handoff.test.ts --testNamePattern keeps.locked.quote.reads
+          if ($LASTEXITCODE -ne 0) { $nativeFailed = $true }
+          node scripts/run-tests-isolated.mjs tests/network/conversation-courier.test.ts --testNamePattern CLI.copy.remains.queued
+          if ($LASTEXITCODE -ne 0) { $nativeFailed = $true }
+          if ($nativeFailed) { exit 1 }
 
-          $root = Join-Path $env:RUNNER_TEMP "memesh-registry-$env:GITHUB_RUN_ID"
-          $env:HOME = Join-Path $root 'home'
-          $env:USERPROFILE = $env:HOME
-          $env:NPM_CONFIG_CACHE = Join-Path $root 'npm-cache'
-          $env:NPM_CONFIG_USERCONFIG = Join-Path $root 'npmrc'
-          New-Item -ItemType Directory -Force $env:HOME | Out-Null
-          New-Item -ItemType File $env:NPM_CONFIG_USERCONFIG | Out-Null
-          Set-Location $env:HOME
-          $npm = (Get-Command npm.cmd).Source
-          $package = '@pcircle/memesh'
-          $version = '4.13.1'
-          $stable = '4.13.0'
-          $tags = Invoke-Checked $npm @('view', $package, 'dist-tags', '--json', '--prefer-online') | ConvertFrom-Json
-          if ($tags.next -ne $version -or $tags.latest -ne $stable) { throw 'Unexpected npm tags: next must be 4.13.1 and latest must remain 4.13.0' }
-          $gitHead = (Invoke-Checked $npm @('view', "$package@$version", 'gitHead', '--prefer-online') | Out-String).Trim()
-          if ($gitHead -ne $env:EXPECTED_REVISION) { throw "Unexpected npm gitHead $gitHead" }
-          Write-Host "Official npm metadata: next=$version latest=$stable gitHead=$gitHead"
+      - name: Run tests${{ matrix.coverage && ' with the coverage floor' || '' }}
+        # Temp folders on the runner's own temp disk. On Windows, TEMP points
+        # at C:\Users\runneradmin\AppData\Local\Temp, on the OS disk, while
+        # the workspace and runner.temp are on D:. The suite creates a temp
+        # folder and a SQLite database per test, and there the Windows legs
+        # spent 1556 s of test time against 373 s on ubuntu (run 36757693602).
+        # On ubuntu and macOS Node reads TMPDIR first; where that is unset,
+        # temp moves to runner.temp too, on the workspace's disk (harmless).
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: ${{ matrix.coverage && 'npm run test:coverage' || 'npm test -- --run' }}
 
-          # A stable install must not follow next.  `memesh update` is manual,
-          # but still asks the product's channel-selection path; no package is
-          # installed if it correctly remains at stable/latest.
-          $marker = 'ac58windowsregistry' + $env:GITHUB_RUN_ID
-          $env:NPM_CONFIG_PREFIX = Join-Path $root 'upgrade-prefix'
-          $env:MEMESH_DIR = Join-Path $root 'upgrade-data'
-          $cli = Join-Path $env:NPM_CONFIG_PREFIX 'memesh.cmd'
-          Invoke-Checked $npm @('install', '-g', "$package@$stable", '--prefer-online')
-          Assert-Version $cli $stable
-          Invoke-Checked $cli @('remember', '--name', 'qa-upgrade', '--type', 'note', '--obs', $marker)
-          Assert-Memory $cli $marker
-          $status = Invoke-Checked $cli @('update') | Out-String
-          if ($status -notmatch 'Already on the newest version for this install \(4\.13\.0\)') { throw $status }
-          Assert-Version $cli $stable
-          Assert-Memory $cli $marker
-          Write-Host 'Stable Windows install remained on latest 4.13.0 while next is 4.13.1'
+      - name: Doctor (manifest + hooks integrity gate)
+        # Must run AFTER the explicit build so
+        # dist/skills-manifest.json
+        # is present + current. Catches the "version bumped but
+        # manifest stale" failure pattern that surfaces post-install
+        # as `Skills + hooks integrity FAIL` for users.
+        # Acceptable: Overall: PASS. Also acceptable: PASS_WITH_CONCERNS
+        # where the only WARN is `Update status` (npm-published lag is
+        # expected on feature branches).
+        shell: bash
+        run: |
+          # Capture the exit code BEFORE anything can eat it. The previous
+          # form was OUTPUT=$(... || true): the || true was needed so set -e
+          # would not kill the step before the echo, but it also discarded
+          # doctor's verdict, leaving the greps below as the only gate — and
+          # a grep only matches the failure formats it was written against.
+          # The CLI sets exit 1 exactly when overall status is FAIL;
+          # PASS_WITH_CONCERNS exits 0, which is the accepted state here.
+          set +e
+          OUTPUT=$(node dist/transports/cli/cli.js doctor 2>&1)
+          DOCTOR_EXIT=$?
+          set -e
+          echo "$OUTPUT"
+          if [ "$DOCTOR_EXIT" -ne 0 ]; then
+            echo "::error::memesh doctor exited $DOCTOR_EXIT — see lines above"
+            exit 1
+          fi
+          if echo "$OUTPUT" | grep -qE '^\[FAIL\]'; then
+            echo "::error::memesh doctor reported FAIL — see lines above"
+            exit 1
+          fi
+          # Also gate on Skills+hooks integrity specifically — that one is
+          # the highest-cost slip, easy to miss in a long doctor output.
+          if echo "$OUTPUT" | grep -qE 'Skills \+ hooks integrity.*FAIL|Manifest verification failed'; then
+            echo "::error::Skills+hooks integrity manifest mismatch detected"
+            exit 1
+          fi
 
-          # Explicit trial opt-in must retain the same MeMesh database.
-          Invoke-Checked $npm @('install', '-g', "$package@next", '--prefer-online')
-          Assert-Version $cli $version
-          Assert-Memory $cli $marker
-          Write-Host 'Explicit Windows npm-global install of next preserved existing memory'
+  # The jobs below used to carry `needs: build-and-test`, which made each
+  # of them wait for ALL eleven matrix legs before starting. Measured on run
+  # 30735734852: the matrix finished at 06:28:38, these started at 06:28:40, and
+  # the run ended at 06:30:46 — a 2m06s serial tail on a 10m15s run, 20% of every
+  # green PR, spent waiting rather than testing.
+  #
+  # The dependency bought nothing. Each of them checks out, runs its own
+  # `npm ci` and its own build; none consumes an artifact the matrix produces.
+  # What it did buy was "don't spend runners when the build is already broken",
+  # and on a public repo that trade is backwards: GitHub reports
+  # `billable.duration_ms = 0` for every leg of this workflow, so the currency is
+  # wall-clock feedback time, and this was paying 2 minutes of it on every
+  # PASSING run to save the ubuntu jobs on the rarer failing one.
+  package-smoke:
+    name: Packaged Artifact Smoke Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
 
-          $status = Invoke-Checked $cli @('update') | Out-String
-          if ($status -notmatch 'Already on the newest version for this install \(4\.13\.1\)') { throw $status }
-          Assert-Version $cli $version
-          Assert-Memory $cli $marker
-          Write-Host 'Trial Windows install recognizes its current next version'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
 
-          $launcher = Join-Path $env:NPM_CONFIG_PREFIX 'node_modules/@pcircle/memesh/dist/core/npm-launch.js'
-          $module = ([uri] $launcher).AbsoluteUri
-          $probe = @'
-          import { spawnSync } from "node:child_process";
-          import path from "node:path";
-          const { requireNpmInvocation } = await import(process.argv[1]);
-          const npm = requireNpmInvocation(["--version"]);
-          const expected = path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
-          if (npm.command !== process.execPath || npm.args[0] !== expected) {
-            throw new Error("Expected Node to launch the adjacent npm-cli.js directly");
-          }
-          if (spawnSync(npm.command, npm.args, { stdio: "inherit" }).status !== 0) {
-            throw new Error("Product npm launcher did not exit 0");
-          }
-          '@
-          Invoke-Checked node @('--input-type=module', '-e', $probe, $module)
-          Write-Host 'Product Windows npm launcher: npm --version exit 0'
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.23.5'
+          cache: 'npm'
 
-          $result = Invoke-Checked $cli @('update', '--reinstall') | Out-String
-          Write-Host ($result.Trim())
-          if ($result -notmatch 'Reinstalled 4\.13\.1 \(source verified; database backup: (.+)\)\.') { throw 'Verified reinstall was not witnessed' }
-          if (-not (Test-Path -LiteralPath $Matches[1] -PathType Leaf)) { throw 'Updater database backup is missing' }
-          Assert-Version $cli $version
-          Assert-Memory $cli $marker
-          Write-Host 'Built-in same-version verified reinstall: exit 0 and existing memory preserved'
+      - name: Install dependencies
+        run: npm ci
 
-          # Retain the existing workflow's clean-consumer evidence as a second
-          # isolated install, rather than treating the upgrade test as fresh.
-          $env:NPM_CONFIG_PREFIX = Join-Path $root 'fresh-prefix'
-          $env:MEMESH_DIR = Join-Path $root 'fresh-data'
-          Invoke-Checked $npm @('install', '-g', "$package@next", '--prefer-online')
-          $freshCli = Join-Path $env:NPM_CONFIG_PREFIX 'memesh.cmd'
-          Assert-Version $freshCli $version
-          $freshMarker = $marker + 'fresh'
-          Invoke-Checked $freshCli @('remember', '--name', 'qa-fresh', '--type', 'note', '--obs', $freshMarker)
-          Assert-Memory $freshCli $freshMarker
-          Write-Host 'Fresh Windows install from npm next: exit 0, 4.13.1, write and readback'
+      - name: Build
+        run: npm run build
+
+      - name: Verify packaged artifact
+        run: npm run test:packaged
+
+      # The version was written down in two places and both went stale: this
+      # name said v4.7.3 while the script pinned v4.8.2. The script derives
+      # every path it proves from package.json and the registry now, so the
+      # step names the derivation — there is no version here to go stale.
+      - name: Verify every derived packaged upgrade path
+        run: npm run test:packaged:upgrade
+
+  # The "verify before publish" gate (per user directive 2026-05-08).
+  # Catches drift that unit tests miss — e.g., installation.test.ts asserting
+  # 5 hook types when hooks.json shipped 6 went unnoticed for a full release
+  # cycle until release-verify.sh exposed it. Run this on every PR so drift
+  # is caught at PR-time, not at publish-time.
+  release-verify:
+    name: Release Verification Gate
+    runs-on: ubuntu-latest
+    # --skip-suite: every Build & Test leg already runs typecheck (inside
+    # verify:release) and the full suite, so this gate runs only the build and
+    # the CLI checks: doctor under a throwaway HOME with no check at fail, the
+    # install-hooks dry run, the feedback URL and the demo seed. The 40-minute
+    # cap is kept from when it ran the suite too (run 33299144173 reached the
+    # old 15-minute cap mid-Vitest).
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22.23.5'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run release verification
+        run: bash scripts/release-verify.sh --skip-suite
+
+  # `node scripts/verify.mjs --journeys` runs the journey steps of
+  # `npm run verify` — build and the packaged smoke — and
+  # logs the git tree hash it verified. verify:release and the suite are not
+  # repeated here: every Build & Test leg runs them, one on this OS and Node.
+  #
+  # A receipt quoted in a PR (.verify/receipt.json, bound to that
+  # hash) can therefore be compared with what CI saw for the same tree; a
+  # receipt for a different tree is a finding. The test step before it keeps
+  # scripts/verify.mjs and scripts/verify-receipt.mjs honest about themselves.
+  #
+  # Dashboard UI verification is skipped for this release. The existing
+  # journey runner still verifies the build and installed package.
+  sdlc-verify:
+    name: SDLC verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      # The PR head, not the merge commit GitHub builds for pull_request
+      # events: the tree hash this job logs must be comparable with the
+      # receipt a person produced locally, and the two differ whenever main
+      # moved since the branch was cut (first run of #350: 326d37dc vs
+      # 6a80cc14). Strict status checks still require the branch to be up to
+      # date before merging, so what merges is what was verified.
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          fetch-tags: true
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify module tests (tree hash, receipt, verify runner)
+        run: node --test scripts/verify.test.mjs scripts/lib/verify-core.test.mjs
+
+      - name: Golden journeys (node scripts/verify.mjs --journeys, logs the tree hash)
+        run: node scripts/verify.mjs --journeys
+
+      - name: Keep the verify record on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sdlc-verify-record
+          path: .verify/last-run.json
+          if-no-files-found: ignore
