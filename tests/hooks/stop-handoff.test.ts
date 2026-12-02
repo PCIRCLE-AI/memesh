@@ -34,6 +34,8 @@ function stop(text?: string, session = 's1', extra: object = {}, env: NodeJS.Pro
   return hook('session-summary.js', { cwd, transcript_path: transcript, session_id: session, hook_event_name: 'Stop', last_assistant_message: text, ...extra }, env);
 }
 function start(level = 'minimal') {
+  // Session-tail tests own this temporary home only until teardown.
+  fs.writeFileSync(path.join(home, '.memesh/config.json'), JSON.stringify({ updateCheck: false }), { mode: 0o600 });
   const r = hook('session-start.js', { cwd, session_id: 'reader', hook_event_name: 'SessionStart', source: 'startup' }, { MEMESH_BRIEFING: level });
   return String(JSON.parse(r.stdout).hookSpecificOutput?.additionalContext ?? '');
 }
@@ -103,8 +105,6 @@ it.skipIf(process.platform === 'win32')('refuses mismatched empty quote sidecars
   const message = store.send('sender', { recipient: 's1', kind: 'task', body: peer }).message;
   store.recordHookDelivery('s1', [message.id], 'UserPromptSubmit');
   store.close();
-  // SessionStart replays after repair; keep its detached update refresh out of this strict fixture cleanup.
-  fs.writeFileSync(path.join(home, '.memesh/config.json'), JSON.stringify({ updateCheck: false }), { mode: 0o600 });
   expect(fs.statSync(file).mode & 0o777).toBe(0o600);
   for (const suffix of ['-wal', '-shm']) {
     expect(fs.existsSync(file + suffix)).toBe(false);
