@@ -235,6 +235,20 @@ describe('FTS-only config', () => {
     expect(readConfigResult().state).toBe('unreadable');
     expect(() => updateConfig({ autoCapture: true })).toThrow(ConfigUnreadableError);
   });
+
+  it('allows the exact UTF-8 byte limit and preserves settings if the next write exceeds it', () => {
+    const initial = { autoCapture: false, extension: '記憶' };
+    const withBriefing = JSON.stringify({ ...initial, briefing: 'minimal' }, null, 2);
+    initial.extension += 'x'.repeat(CONFIG_FILE_MAX_BYTES - Buffer.byteLength(withBriefing));
+    fs.writeFileSync(getConfigPath(), JSON.stringify(initial));
+
+    updateConfig({ briefing: 'minimal' });
+    const before = fs.readFileSync(getConfigPath());
+    expect(before.byteLength).toBe(CONFIG_FILE_MAX_BYTES);
+    expect(() => updateConfig({ briefing: 'standard' })).toThrow(/byte limit/);
+    expect(fs.readFileSync(getConfigPath())).toEqual(before);
+    expect(readConfigResult()).toEqual({ config: { autoCapture: false, briefing: 'minimal' }, state: 'ok' });
+  });
 });
 
 // #520: the config folder is the data folder. Other users lose access to it;

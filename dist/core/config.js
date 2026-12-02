@@ -88,6 +88,10 @@ export function readConfig() {
     return readConfigResult().config;
 }
 function writeRawConfig(raw) {
+    const serialized = JSON.stringify(raw, null, 2);
+    if (Buffer.byteLength(serialized) > CONFIG_FILE_MAX_BYTES) {
+        throw new Error(`Updated config would exceed the ${CONFIG_FILE_MAX_BYTES}-byte limit; the file was not changed.`);
+    }
     const dir = configDir();
     const p = configFilePath();
     fs.mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
@@ -111,7 +115,7 @@ function writeRawConfig(raw) {
     }
     const temp = `${target}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
     try {
-        fs.writeFileSync(temp, JSON.stringify(raw, null, 2), { flag: 'wx', mode });
+        fs.writeFileSync(temp, serialized, { flag: 'wx', mode });
         fs.renameSync(temp, target);
     }
     finally {
