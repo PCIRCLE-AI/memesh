@@ -78,7 +78,7 @@ describe('CLI: memesh why', () => {
     );
     expect(seed.exitCode, seed.stderr).toBe(0);
 
-    const res = runCli(['why', 'auth.ts', '--json'], repoDir);
+    const res = runCli(['why', path.join(repoDir, 'auth.ts'), '--json'], home);
     expect(res.exitCode, res.stderr).toBe(0);
     const parsed = JSON.parse(res.stdout);
     expect(parsed.project).toMatch(/^repo~[0-9a-f]{32}$/);
@@ -124,7 +124,7 @@ describe('CLI: memesh why', () => {
     // reads as "this file is real, go commit it", not "you misspelled
     // the path", and the caller-mistake convention `pin`/`forget` already
     // follow (exit 1 for "the thing named does not exist") did not apply.
-    const res = runCli(['why', 'no-such-file.ts'], repoDir);
+    const res = runCli(['why', 'no-such-file.ts'], home);
     expect(res.exitCode, res.stderr).toBe(1);
     expect(res.stdout).toContain('No such file');
     expect(res.stdout).not.toContain('not tracked by git');

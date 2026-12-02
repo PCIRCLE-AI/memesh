@@ -56,15 +56,6 @@ function buildMatchExpression(db, query) {
         return null;
     return renderMatchExpression(dropUbiquitousTerms(db, terms).slice(0, MAX_QUERY_TERMS));
 }
-function buildRecallMatchExpressions(db, query) {
-    const broad = buildMatchExpression(db, query);
-    if (!broad)
-        return null;
-    if (tokenizeQuery(query).length < 3) {
-        return { strict: broad, broad };
-    }
-    return { strict: broad.replaceAll(' OR ', ' '), broad };
-}
 function likeTerm(term) {
     return `%${term.replace(/[\\%_]/g, '\\$&')}%`;
 }
@@ -491,16 +482,16 @@ export class KnowledgeGraph {
         const relations = this.relationViewFor(opts);
         if (!query || query.trim() === '') {
             if (opts?.tag) {
-                return { entities: this.listRecentByTag(opts.tag, limit, opts?.includeArchived, opts?.namespace, countAsAccess, relations), fallback: null };
+                return { entities: this.listRecentByTag(opts.tag, limit, opts?.includeArchived, opts?.namespace, countAsAccess, relations), fallback: null, matchStrategy: 'recent' };
             }
             if (opts?.projectScope !== undefined) {
-                return { entities: this.listRecentInScope(opts.projectScope, limit, opts?.includeArchived, opts?.namespace, countAsAccess, relations), fallback: null };
+                return { entities: this.listRecentInScope(opts.projectScope, limit, opts?.includeArchived, opts?.namespace, countAsAccess, relations), fallback: null, matchStrategy: 'recent' };
             }
-            return { entities: this.listRecent(limit, opts?.includeArchived, opts?.namespace, countAsAccess, 0, relations), fallback: null };
+            return { entities: this.listRecent(limit, opts?.includeArchived, opts?.namespace, countAsAccess, 0, relations), fallback: null, matchStrategy: 'recent' };
         }
-        const matchExpressions = buildRecallMatchExpressions(this.db, query);
-        if (matchExpressions === null) {
-            return { entities: [], fallback: null };
+        const matchExpression = buildMatchExpression(this.db, query);
+        if (matchExpression === null) {
+            return { entities: [], fallback: null, matchStrategy: 'no_searchable_terms' };
         }
         const statusFilter = opts?.includeArchived ? '' : "AND e.status = 'active'";
         const namespaceFilter = opts?.namespace ? 'AND e.namespace = ?' : '';
@@ -519,7 +510,7 @@ export class KnowledgeGraph {
         const exactQuery = foldForExactMatch(query);
         registerFoldFunction(this.db);
         let ftsRows;
-        let strictSelected = false;
+        let matchStrategy = 'any_term';
         const fallback = ftsIndexIsCurrent(this.db) ? null : 'index_out_of_date';
         const findFtsRows = (ftsQuery) => {
             const queryParams = [ftsQuery, ...scopeParams, exactQuery, exactQuery, limit];
@@ -543,21 +534,15 @@ export class KnowledgeGraph {
         if (fallback) {
             const scanned = this.scanActiveRows(query, tagFilter, namespaceFilter, [...scopeParams, exactQuery, exactQuery, limit]);
             ftsRows = scanned.rows;
-            strictSelected = scanned.strictSelected;
+            matchStrategy = scanned.matchStrategy;
         }
         else {
             try {
-                ftsRows = findFtsRows(matchExpressions.strict);
-                if (ftsRows.length === 0 && matchExpressions.strict !== matchExpressions.broad) {
-                    ftsRows = findFtsRows(matchExpressions.broad);
-                }
-                else if (ftsRows.length > 0 && matchExpressions.strict !== matchExpressions.broad) {
-                    strictSelected = true;
-                }
+                ftsRows = findFtsRows(matchExpression);
             }
             catch (err) {
                 if (err instanceof Error && err.message?.includes('fts5'))
-                    return { entities: [], fallback: null };
+                    return { entities: [], fallback: null, matchStrategy: 'index_query_error' };
                 throw err;
             }
         }
@@ -578,7 +563,7 @@ export class KnowledgeGraph {
                 .map(() => `(${SQL_SCAN_FOLD}(e.name) LIKE ? ESCAPE '\\' ` +
                 `OR ${SQL_SCAN_FOLD}(COALESCE(e.title, '')) LIKE ? ESCAPE '\\' ` +
                 `OR ${SQL_SCAN_FOLD}(o.content) LIKE ? ESCAPE '\\')`)
-                .join(strictSelected ? ' AND ' : ' OR ');
+                .join(matchStrategy === 'all_terms' ? ' AND ' : ' OR ');
             const archivedParams = likeTerms.flatMap((t) => [t, t, t]);
             if (opts?.tag)
                 archivedParams.push(opts.tag);
@@ -608,7 +593,7 @@ export class KnowledgeGraph {
         }
         if (countAsAccess)
             this.trackAccess(results.map((e) => e.id));
-        return { entities: results, fallback };
+        return { entities: results, fallback, matchStrategy };
     }
     scanActiveRows(query, tagFilter, namespaceFilter, filterParams) {
         const allTerms = tokenizeQuery(query);
@@ -629,9 +614,10 @@ export class KnowledgeGraph {
         if (allTerms.length >= 3) {
             const strict = run(' AND ');
             if (strict.length > 0)
-                return { rows: strict, strictSelected: true };
+                return { rows: strict, matchStrategy: 'all_terms' };
+            return { rows: run(' OR '), matchStrategy: 'fallback_any_term' };
         }
-        return { rows: run(' OR '), strictSelected: false };
+        return { rows: run(' OR '), matchStrategy: 'any_term' };
     }
     trackAccess(entityIds) {
         trackAccess(this.db, entityIds);

@@ -366,11 +366,11 @@ export function boundTaskStateLines(lines) {
 export function hasBriefingContent(lines) {
     return lines.length > 0;
 }
+export function sanitizeReferenceLine(line) {
+    return stripControlChars(String(line ?? '').replace(/[\s\u0085\u001c-\u001e]+/g, ' ')).replace(/</g, '&lt;').trim();
+}
 export function buildReferenceContext(memoryLines) {
-    const safeLines = memoryLines.map((line) => stripControlChars(String(line ?? '')
-        .replace(/[\s\u0085\u001c-\u001e]+/g, ' '))
-        .replace(/</g, '&lt;')
-        .trim());
+    const safeLines = memoryLines.map(sanitizeReferenceLine);
     let longestRun = 0;
     for (const line of safeLines) {
         for (const run of line.match(/`+/g) ?? []) {

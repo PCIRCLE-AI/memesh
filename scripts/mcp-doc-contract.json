@@ -1,12 +1,12 @@
 {
   "schema_version": "mcp-doc-contract/v2",
-  "source_sha256": "4cc482fdf5dc333ff54d6849cc9293806b86cbd80ee4abd5666090cbd2399bf1",
+  "source_sha256": "9d8a1fa6122d795ed17a74803d64e6f41621a48b80fc024af269a904c6c163b7",
   "surfaces": {
-    "README.md": "c0d1bcc929d3d35f3da8699fe6ff13ea3deaaa04599a793e7b26a8d323cb34e9",
-    "README.zh-TW.md": "85238c0aa68f61542e65c2e9e4f8ad65171e2f6ec65fc881533857ce9b55dcd7",
-    "AGENTS.md": "958cfce9bb774ccd80afa2f2e7e7639e34b769a0bc710e5a04198dbee7fc2e20",
-    "skills/memesh/SKILL.md": "1148f8e913435b2bf738f6ab65e242dac9b9933f6abf85a728fb379ee7309d45",
-    "docs/api/API_REFERENCE.md": "0e43b1b0649bd86335fab11321c4d9b2e38baada5bddf213219ad247cd5c62bd",
-    "docs/ARCHITECTURE.md": "2a22d88e31543892817a2dd72e22176c3d33f0903a0a585e78db864a7b67e84d"
+    "README.md": "610abb86c6bf51b6b6e7bcffc99509472ddc621dc108213bce65e4af24b35f7a",
+    "README.zh-TW.md": "44a9f4030d5e6f7bb558975686acc4f9b52a791de9ac8a04fe03a58130b151f2",
+    "AGENTS.md": "656e275a1a3c1dce09953c2af31898c0eed1ab786b897d92be10ba74ef757c7a",
+    "skills/memesh/SKILL.md": "b8932bc0589065a9ba51b0f33d0f74aa8afc00c8f6f9c5d1006044fd095eb079",
+    "docs/api/API_REFERENCE.md": "7bfe44ea01713dc1bf91f253b9b5b4276cc8e830ebdfc3faee7ec865fe4864c8",
+    "docs/ARCHITECTURE.md": "f066b762169f98ab7477455defcb1a830348c5b8ceec40cb34c005175f8526fa"
   }
 }

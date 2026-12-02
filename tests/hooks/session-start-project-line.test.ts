@@ -224,8 +224,12 @@ describe('the project line', () => {
     openDatabase(dbPath);
     remember({ name: 'h-decision', type: 'decision', why: 'a fixture for the heading; revisit if the label changes', title: 'Use the label', observations: ['x'], project: id });
     remember({ name: 'h-lesson', type: 'lesson_learned', title: 'Say less', observations: ['x'], project: id });
+    // The ranked rows above are intentionally removed from the recent index.
+    // Keep one separate candidate so this still verifies the index heading's
+    // JSON-literal boundary rather than passing because the section vanished.
+    remember({ name: 'h-index', type: 'note', title: 'Index label', observations: ['x'], project: id });
     closeDatabase();
-    const out = runHook({ cwd: dir }, { MEMESH_BRIEFING: 'standard' });
+    const out = runHook({ cwd: dir }, { MEMESH_BRIEFING: 'standard', MEMESH_SESSION_LIMIT: '1' });
     for (const [prefix, suffix] of [
       ['Decisions and direction for ', ':'],
       ['Lessons from ', ' — do not repeat these:'],

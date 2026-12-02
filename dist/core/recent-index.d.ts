@@ -28,5 +28,5 @@ export interface RecentIndex {
     shown: RecentRow[];
     lines: string[];
 }
-export declare function buildRecentIndex(db: MemeshDatabase, project: string | null, asOf?: number, scope?: string | readonly string[] | null): RecentIndex;
+export declare function buildRecentIndex(db: MemeshDatabase, project: string | null, asOf?: number, scope?: string | readonly string[] | null, rankedLines?: readonly string[]): RecentIndex;
 //# sourceMappingURL=recent-index.d.ts.map

@@ -19,6 +19,7 @@ export interface RecallTruncationInfo {
 export type AgentRecallEntity = Entity & {
     truncated?: RecallTruncationInfo;
     projects?: string[];
+    reference?: string;
 };
 export interface RecallScope {
     project: string | null;

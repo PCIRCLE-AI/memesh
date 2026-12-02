@@ -917,6 +917,11 @@ describe('an installed version NEWER than the registry latest', () => {
       .toEqual(['🔄 Update available: 4.10.2 (fresh; run: memesh update)']);
   });
 
+  it('does not call an unparseable registry answer up to date', () => {
+    expect(formatUpdateCheckStatus(fixture('4.10.2', 'latest')))
+      .toEqual(['Update check: could not compare (latest reported as "latest")']);
+  });
+
   it.each([
     // [installed, registry latest, ahead?]
     ['4.10.2', '4.9.4', true],      // the reported case

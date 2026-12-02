@@ -761,6 +761,13 @@ describe('runAutoUpdate', () => {
     expect(w.calls).toEqual([]);
   });
 
+  it('#414 reports the installed version ahead of npm latest without installing a downgrade', async () => {
+    const w = fakeWorld({ tags: { latest: '4.11.0', next: '4.12.0' } });
+    expect(await runAutoUpdate(w.deps)).toEqual({ outcome: 'skipped', reason: AUTO_UPDATE_REASONS.aheadOfLatest });
+    expect(readAutoUpdateState(w.a.dir)).toMatchObject({ from: '4.12.0', to: null, detail: expect.stringContaining('4.11.0') });
+    expect(w.calls).toEqual([]);
+  });
+
   it('records a registry that did not answer', async () => {
     const w = fakeWorld({ tags: null });
     expect(await runAutoUpdate(w.deps)).toMatchObject({ outcome: 'failed', reason: AUTO_UPDATE_REASONS.registryUnreachable });
@@ -2104,6 +2111,20 @@ describe('a real, package-shaped tarball is not refused for being a package (the
     expect(w.calls.slice(callsAfterFirst).filter((c) => /^npm (install|pack|audit)/.test(c))).toEqual([]);
   });
 
+  it('#414 refreshes a stale Hermes copy to the installed version ahead of npm latest', async () => {
+    const { w, target } = managedCopy({
+      realTar: true,
+      tarballBuilder: (file) => fs.copyFileSync(packageShapedTarball(), file),
+      tags: { latest: '4.12.0', next: '4.13.0' },
+    });
+    w.deps.currentVersion = '4.13.0';
+    expect(body(target)).toBe('# the old provider\n');
+    expect(await runAutoUpdate(w.deps)).toEqual({ outcome: 'skipped', reason: AUTO_UPDATE_REASONS.aheadOfLatest });
+    expect(body(target)).toBe('# provider from the tarball\n');
+    expect(readAutoUpdateState(w.a.dir)).toMatchObject({ to: null, hermes: [{ path: target, outcome: 'refreshed' }] });
+    expect(w.calls.filter((c) => c.startsWith('npm install -g'))).toEqual([]);
+  });
+
   it('a copy its owner edited does not make every attempt download the package again', async () => {
     const { w, target } = managedCopy();
     fs.appendFileSync(path.join(target, '__init__.py'), '# my own change\n');
@@ -2689,6 +2710,19 @@ describe('memesh update (manual), what it tells the person', () => {
     expect(installed.lines.join('\n')).toContain('✅ Updated');
     expect(installed.lines.join('\n')).toContain('Hermes provider at /h/plugins/memesh was not updated');
   });
+
+  it.each([false, true])('#414 reports the version ahead of npm latest and reflects Hermes failures (failed=%s)', (failed) => {
+    const hermes = [{ path: '/h/plugins/memesh', outcome: failed ? 'failed' : 'refreshed', reason: 'provider unavailable', backup: null }];
+    const ahead = withSetting('major', () => runManualFixture(stubRunner({
+      outcome: 'skipped', reason: AUTO_UPDATE_REASONS.aheadOfLatest, detail: 'running 4.12.0; npm latest is 4.11.0', hermes,
+    }), tmp()));
+    const text = ahead.lines.join('\n');
+    expect(ahead.code).toBe(failed ? 1 : 0);
+    expect(text).toContain('ahead of npm latest');
+    expect(text).toContain('npm latest is 4.11.0');
+    expect(text.includes('✅')).toBe(!failed);
+    expect(text.includes('provider unavailable')).toBe(failed);
+  });
 });
 
 describe('a runner that has lost its lock stops, and an off written late still stops the install', () => {
@@ -3086,9 +3120,11 @@ describe('the dependency tree is pinned by the release, and installed without ru
     expect(AUTO_UPDATE_REASONS.installNotUndone).toContain('memesh update --reinstall');
     // The new version is what is on disk now; the registry says it is the newest. That is not "up to date".
     w.deps.currentVersion = '4.13.0';
-    w.deps.readTags = () => ({ latest: '4.13.0' });
-    expect(await runAutoUpdate(w.deps)).toMatchObject({ outcome: 'failed', reason: AUTO_UPDATE_REASONS.installNotUndone });
-    expect(readAutoUpdateState(w.a.dir)?.detail).toContain('still unfinished');
+    for (const latest of ['4.13.0', '4.12.0']) {
+      w.deps.readTags = () => ({ latest, next: '4.13.0' });
+      expect(await runAutoUpdate(w.deps)).toMatchObject({ outcome: 'failed', reason: AUTO_UPDATE_REASONS.installNotUndone });
+      expect(readAutoUpdateState(w.a.dir)?.detail).toContain('still unfinished');
+    }
   });
 
   it('when npm cannot say where global packages live, nothing is installed (a failed install could not be undone)', async () => {

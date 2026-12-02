@@ -349,7 +349,7 @@ describe('listGitFiles', () => {
 });
 
 describe('emptyLintDirs', () => {
-  const oneEach = ['src/a.ts', 'scripts/b.mjs', 'tests/c.test.ts'];
+  const oneEach = ['src/a.ts', 'scripts/b.mjs', 'benchmarks/run.mjs', 'tests/c.test.ts'];
 
   it('reports nothing when every lint directory contributes a file', () => {
     expect(emptyLintDirs(oneEach)).toEqual([]);
@@ -360,7 +360,7 @@ describe('emptyLintDirs', () => {
   });
 
   it('matches a whole path segment: testsfoo/x.ts is not under tests', () => {
-    const paths = ['src/a.ts', 'scripts/b.mjs', 'testsfoo/c.test.ts'];
+    const paths = ['src/a.ts', 'scripts/b.mjs', 'benchmarks/run.mjs', 'testsfoo/c.test.ts'];
     expect(emptyLintDirs(paths)).toEqual(['tests']);
   });
 

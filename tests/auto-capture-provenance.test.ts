@@ -33,7 +33,6 @@ const read = (rel: string) => fs.readFileSync(path.join(repoRoot, rel), 'utf8');
 
 /** Every path that writes a memory automatically, with no user typing. */
 const CAPTURE_WRITERS = [
-  'src/core/extractor.ts',
   'scripts/hooks/session-summary.js',
   'scripts/hooks/post-commit.js',
 ] as const;

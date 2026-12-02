@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-import { realpathSync } from 'node:fs';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
+import { isMainModule } from '../core/is-main-module.js';
 import { runHostEntry } from './entry.js';
 import { startConversationChannel } from './conversation-channel.js';
 
@@ -14,16 +13,6 @@ async function main(): Promise<void> {
   });
 }
 
-function isMainModule(): boolean {
-  const entrypoint = process.argv[1];
-  if (!entrypoint) return false;
-  try {
-    return realpathSync(entrypoint) === realpathSync(fileURLToPath(import.meta.url));
-  } catch {
-    return false;
-  }
-}
-
-if (isMainModule()) {
+if (isMainModule(import.meta.url)) {
   process.exitCode = await runHostEntry('memesh-host-claude', main);
 }

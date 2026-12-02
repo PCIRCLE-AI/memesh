@@ -1,6 +1,6 @@
 import { DECISION_TYPES } from './work-topology.js';
 export const NOISE_TYPES = new Set([
-    'session_keypoint', 'commit', 'weekly-summary', 'session-insight',
+    'session_keypoint', 'commit', 'weekly-summary', 'weekly_summary', 'session-insight',
     'session-summary', 'session_identity', 'session-identity',
 ]);
 export const RADAR_AXES = [

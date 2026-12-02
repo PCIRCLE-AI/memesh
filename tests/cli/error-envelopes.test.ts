@@ -76,6 +76,24 @@ describe('CLI error envelopes: caller mistakes are one line, not a crash', () =>
     expect(r.stderr).not.toMatch(/file:\/\/|node:internal|"origin"|"code"|\\"origin\\"|\\"code\\"/);
   });
 
+  it('refuses an explicitly empty memory type', () => {
+    const r = runCli(['remember', 'test note', '--type', '']);
+    expect(r.exitCode).toBe(1);
+  });
+
+  it('rejects a blank tag and explains how to correct it', () => {
+    const r = runCli(['remember', 'test note', '--tags', '   ']);
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toMatch(/tag.*blank/i);
+  });
+
+  it('lists the supported filters when dream list receives an unknown status', () => {
+    const r = runCli(['dream', 'list', '--status', 'bogus']);
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toMatch(/pending.*applied.*rejected.*all/);
+    expectNoStackTrace(r.stderr, 'dream list');
+  });
+
   it('dream accept <nonexistent id> exits 1 with the message and a next step', () => {
     const r = runCli(['dream', 'accept', '999']);
     expect(r.exitCode).toBe(1);

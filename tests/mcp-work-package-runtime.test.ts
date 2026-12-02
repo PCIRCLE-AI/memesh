@@ -79,7 +79,7 @@ it('stages digest and visible transcript work through the actual MCP stdio proce
     expect(dreamHelp.stdout).toMatch(/accept/);
     expect(dreamHelp.stdout).toMatch(/reject/);
     expect(dreamHelp.stdout).not.toMatch(/\b(?:run|patterns|conflicts)\b/);
-    for (const args of [['dream', 'run'], ['dream', 'patterns'], ['dream', 'conflicts'], ['telemetry'], ['consolidate'], ['patterns'], ['verify'], ['doctor', '--probe'], ['reindex']]) {
+    for (const args of [['dream', 'run'], ['dream', 'patterns'], ['dream', 'conflicts'], ['telemetry'], ['consolidate'], ['patterns'], ['verify'], ['doctor', '--probe']]) {
       const rejected = cli(args);
       expect(rejected.status, `${args.join(' ')}: ${rejected.stdout} ${rejected.stderr}`).not.toBe(0);
     }
@@ -231,9 +231,15 @@ it('stages digest and visible transcript work through the actual MCP stdio proce
     expect(proposalCount()).toMatchObject({ n: 2 });
     await client.close();
     expect(transport.pid).toBeNull();
-    const reindexed = cli(['reindex', '--fts', '--json']);
-    expect(reindexed.status, reindexed.stderr).toBe(0);
-    expect(JSON.parse(reindexed.stdout).entities).toBe(5);
+    for (const flags of [[], ['--fts']]) {
+      const reindexed = cli(['reindex', ...flags, '--json']);
+      expect(reindexed.status, reindexed.stderr).toBe(0);
+      expect(JSON.parse(reindexed.stdout).entities).toBe(5);
+    }
+    const listed = cli(['dream', 'list', '--status', 'all', '--json']);
+    expect(listed.status, listed.stderr).toBe(0);
+    expect(JSON.parse(listed.stdout).map((p: { id: number }) => p.id).sort())
+      .toEqual([staged.data.proposal_id, transcriptStaged.data.proposal_id].sort());
     const db = new MemeshDatabase(dbPath, { readOnly: true });
     try {
       const rows = db.prepare('SELECT * FROM dream_proposals').all() as Array<Record<string, unknown>>;

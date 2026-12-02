@@ -77,6 +77,7 @@ describe('recordDelegation / setDelegationVerdict', () => {
       finish_reason: 'completed',
       source_host: 'cli',
     });
+    expect(e.metadata.provenance).not.toHaveProperty('reviewed_at');
     expect(e.observations).toHaveLength(5);
     expect(e.observations).toEqual(expect.arrayContaining([
       'Allowed tools: read_file, write_file',
@@ -117,6 +118,7 @@ describe('recordDelegation / setDelegationVerdict', () => {
       prompt_sha256: promptSha, model: 'deepseek-v4-flash', source_host: 'cli',
     });
     expect(typeof after.metadata.provenance.verified_at).toBe('string');
+    expect(after.metadata.provenance.reviewed_at).toBe(after.metadata.provenance.verified_at);
     expect(after.observations.at(-1)).toMatch(/^Verdict: accepted by the orchestrator at .*Note: diff reviewed, tests re-run$/);
 
     setDelegationVerdict({ name: r.name, verdict: 'rejected' });
@@ -152,6 +154,10 @@ describe('recordDelegation / setDelegationVerdict', () => {
     const granted = recordDelegation({
       envelopeText: directText, promptSha256: promptSha, source: 'deepseek-worker', project: 'demo', grantedTools: ['read_file'],
     });
+    expect(granted.summary.allowedTools).toEqual(['read_file']);
+    const retry = recordDelegation({ envelopeText: directText, promptSha256: promptSha, source: 'deepseek-worker', project: 'demo', grantedTools: ['other'] });
+    expect(retry.stored).toBe(false);
+    expect(retry.summary.allowedTools).toEqual(['read_file']);
     const g = stored(granted.name)!;
     expect(g.observations).toContain('Allowed tools: read_file (granted by the orchestrator)');
     expect(g.metadata.provenance).toMatchObject({ allowed_tools: ['read_file'], allowed_tools_source: 'orchestrator' });

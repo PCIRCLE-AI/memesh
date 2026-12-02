@@ -96,6 +96,7 @@ export const AUTO_UPDATE_REASONS = {
   channelUnsupported: 'no update: this install channel cannot update itself (source checkout, project-local or unknown)',
   registryUnreachable: 'no update: the npm registry did not answer',
   upToDate: 'already on the newest version for this channel',
+  aheadOfLatest: 'installed version is ahead of npm latest',
   bumpNotPermitted: 'no update: the policy does not permit this kind of version bump',
   sourceNotVerified: 'not installed: the package source could not be verified',
   tarballMismatch: 'not installed: the downloaded package does not match the verified one',
@@ -1521,6 +1522,7 @@ export async function runAutoUpdate(deps: AutoUpdateDeps): Promise<{ outcome: Au
     if (deps.pluginHost === 'codex') repairCodexMarketplace(deps);
 
     let target: string | null;
+    let olderLatest: string | null = null;
     if (deps.reinstall) {
       // This very version, from its own verified release: no registry question and no newer version.
       target = deps.currentVersion;
@@ -1528,6 +1530,13 @@ export async function runAutoUpdate(deps: AutoUpdateDeps): Promise<{ outcome: Au
       const tags = deps.readTags();
       if (!tags) return finish('failed', AUTO_UPDATE_REASONS.registryUnreachable);
       target = chooseTarget(deps.currentVersion, tags).target;
+      if (!target && tags.latest) {
+        const current = parseSemVer(deps.currentVersion);
+        const latest = parseSemVer(tags.latest);
+        if (current && latest && compareSemVerPrecedence(current, latest) > 0) {
+          olderLatest = tags.latest;
+        }
+      }
     }
     if (!target) {
       // An install whose pinned dependencies are unfinished and could not be undone is not "up to date": it must not be reported as that.
@@ -1545,7 +1554,9 @@ export async function runAutoUpdate(deps: AutoUpdateDeps): Promise<{ outcome: Au
         // Nothing is known to be stale, but the copies MeMesh cannot see may be: say it, every time, instead of "already current".
         hermes = [unreadableList];
       }
-      return finish('skipped', AUTO_UPDATE_REASONS.upToDate);
+      return olderLatest
+        ? finish('skipped', AUTO_UPDATE_REASONS.aheadOfLatest, `npm latest is ${olderLatest}`)
+        : finish('skipped', AUTO_UPDATE_REASONS.upToDate);
     }
     to = target;
     if (!policyPermits(decision.policy, bumpKind(deps.currentVersion, target))) return finish('skipped', AUTO_UPDATE_REASONS.bumpNotPermitted);
@@ -1867,9 +1878,19 @@ export function runManualUpdate(pluginRoot: string, dir: string = updateControlD
     const lines = [`✅ ${verb} (source verified; database backup: ${fresh_.backup ?? 'none'}).`, '   It takes effect in the next session you start; sessions already running keep the old version until they restart.', ...hermesLines, ...offNote];
     return { code: hermesFailed.length > 0 ? 1 : 0, lines };
   }
-  if (fresh_.reason === AUTO_UPDATE_REASONS.upToDate) {
-    if (hermesFailed.length > 0) return { code: 1, lines: [`⚠️  MeMesh itself is on the newest version (${fresh_.from ?? '?'}), but the Hermes provider could not be brought to it.`, ...hermesLines, ...offNote] };
-    return { code: 0, lines: [`✅ Already on the newest version for this install (${fresh_.from ?? '?'}).`, ...offNote] };
+  const ahead = fresh_.reason === AUTO_UPDATE_REASONS.aheadOfLatest;
+  if (ahead || fresh_.reason === AUTO_UPDATE_REASONS.upToDate) {
+    const failed = hermesFailed.length > 0;
+    const version = fresh_.from ?? '?';
+    const summary = ahead
+      ? `Kept MeMesh ${version}, which is ahead of npm latest.`
+      : failed
+        ? `MeMesh itself is on the newest version (${version}), but the Hermes provider could not be brought to it.`
+        : `Already on the newest version for this install (${version}).`;
+    return {
+      code: failed ? 1 : 0,
+      lines: [`${failed ? '⚠️ ' : '✅'} ${summary}`, ...(fresh_.detail ? [`   ${fresh_.detail}`] : []), ...hermesLines, ...offNote],
+    };
   }
   const backupLine = fresh_.backup ? ` Your database backup: ${fresh_.backup}.` : '';
   const installRan = INSTALL_ALREADY_RAN.has(fresh_.reason);

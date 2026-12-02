@@ -10,6 +10,7 @@ import { getProjectName, holdsSecret, redactSecretList, redactSecrets } from './
 import { readTranscriptSnapshot, scanTranscripts, transcriptMatchesProject } from './transcript-source.js';
 
 import { parseVisibleConversation } from './transcript-extractor.js';
+import { parseSqliteUtcMs } from './time-utils.js';
 
 import { validateGuardSpec, type GuardSpec } from './guards.js';
 
@@ -136,7 +137,10 @@ function digestCandidates(db: MemeshDatabase, project: string): ClusteredEntity[
 function groupByIsoWeek(entities: ClusteredEntity[]): Map<string, ClusteredEntity[]> {
   const out = new Map<string, ClusteredEntity[]>();
   for (const e of entities) {
-    const week = isoWeekKey(new Date(e.created_at));
+    const timestamp = parseSqliteUtcMs(e.created_at) ??
+      (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(e.created_at) ? Date.parse(e.created_at) : NaN);
+    if (!Number.isFinite(timestamp)) continue;
+    const week = isoWeekKey(new Date(timestamp));
     if (!out.has(week)) out.set(week, []);
     out.get(week)!.push(e);
   }
@@ -1044,7 +1048,7 @@ function legacyProposalCols(db: MemeshDatabase): string {
   return `${sk}, ${k}`;
 }
 
-export function listProposals(db: MemeshDatabase, status: string = 'pending'): ProposalSummary[] {
+export function listProposals(db: MemeshDatabase, status: 'pending' | 'applied' | 'rejected' | 'all' = 'pending'): ProposalSummary[] {
   type ListRow = { id: number; project: string; cluster_key: string; source_ids: string; proposed_digest: string; status: string; created_at: string; source_kind: string | null; kind: string | null };
   // Column list built from what the table ACTUALLY has: a read-only
   // database from an older release keeps its old schema (openDatabase
@@ -1052,8 +1056,8 @@ export function listProposals(db: MemeshDatabase, status: string = 'pending'): P
   // pre-source_kind snapshot is missing TWO columns, which a single
   // hardcoded fallback query could not serve.
   const rows = db.prepare(
-    `SELECT id, project, cluster_key, source_ids, proposed_digest, status, created_at, ${legacyProposalCols(db)} FROM dream_proposals WHERE status = ? ORDER BY created_at DESC`
-  ).all(status) as ListRow[];
+    `SELECT id, project, cluster_key, source_ids, proposed_digest, status, created_at, ${legacyProposalCols(db)} FROM dream_proposals ${status === 'all' ? '' : 'WHERE status = ?'} ORDER BY created_at DESC`
+  ).all(...(status === 'all' ? [] : [status])) as ListRow[];
   return rows.map(r => {
     // Relation proposals carry a RelationProposal payload, not a digest —
     // render the pair and the judge's rationale instead of pretending the

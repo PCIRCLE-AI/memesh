@@ -68,4 +68,16 @@ describe('Feature: auto-capture always supplies a title', () => {
       expect(hits).toEqual([id]);
     });
   });
+
+  it.each(['', '{"forgotten_observation_hashes":["unrecoverable"]', '[]'])('#377 preserves unreadable metadata during a title update (%j)', (metadata) => {
+    withDb((db) => {
+      const input = { name: 'legacy-damaged', type: 'commit', observations: ['preserved history'] };
+      shared.captureEntity(db, input);
+      db.prepare('UPDATE entities SET metadata = ? WHERE name = ?').run(metadata, input.name);
+      const before = row(db, input.name);
+      const recapture = () => shared.captureEntity(db, { ...input, title: 'updated title' });
+      expect(recapture).toThrow(expect.objectContaining({ code: 'MEMESH_CAPTURE_METADATA_INVALID' }));
+      expect(row(db, input.name)).toEqual(before);
+    });
+  });
 });

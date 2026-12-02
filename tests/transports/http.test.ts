@@ -65,6 +65,18 @@ async function req(method: string, urlPath: string, body?: unknown) {
   return { status: res.status, body: await res.json() };
 }
 
+describe('HTTP Transport: PM analytics query validation (#541)', () => {
+  it.each(['abc', '0', '-1'])('refuses invalid window=%s instead of silently using 30 days', async (window) => {
+    const res = await req('GET', `/v1/analytics/pm?window=${window}`);
+    expect(res.status).toBe(400);
+    expect(res.body.errorCode).toBe('validation.bad-param');
+  });
+
+  it('accepts a positive whole-day window', async () => {
+    expect((await req('GET', '/v1/analytics/pm?window=7')).status).toBe(200);
+  });
+});
+
 // ── Body-parsing failures answer JSON, never Express's HTML error page ──────
 
 describe('HTTP Transport: body-parsing failures', () => {

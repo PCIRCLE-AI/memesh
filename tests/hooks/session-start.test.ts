@@ -598,10 +598,12 @@ describe('Feature: Session Start Hook', () => {
     expect(section, 'index section present').toBeDefined();
     // These rows have no title column: the line carries the name, as the index was judged.
     expect(section.split('\n').filter((l) => l.startsWith('- '))).toEqual([
-      // Written in the same second: the later write is listed first.
-      `- idx-decision-newer [mem:${newer}]`,
+      // The newer row used the sole ranked slot. The index is still newest
+      // first among the *remaining* recent rows, rather than repeating it.
       `- idx-decision-older [mem:${older}]`,
     ]);
+    expect(injected.split('Recently written memories')[0]).toContain(`[mem:${newer}]`);
+    expect(section).not.toContain(`[mem:${newer}]`);
     expect(section).not.toContain(`[mem:${c}]`);
     const session = readLatestSessionFile();
     expect(session!.entityIds).toEqual(expect.arrayContaining([older, newer]));
@@ -679,15 +681,18 @@ describe('Feature: Session Start Hook', () => {
       return id;
     };
     const kept = add('kept', 'active', 'personal', 'scopeproj', 'Kept project decision');
+    const ranked = add('ranked-kept', 'active', 'personal', 'scopeproj', 'Newer project decision');
     const archived = add('archived', 'archived', 'personal', 'scopeproj', 'Archived project decision');
     const global = add('global', 'active', 'global', 'foreignproj', 'Global decision of another project');
     const foreign = add('foreign', 'active', 'personal', 'foreignproj', 'Other project decision');
     db.close();
 
-    const output = runHook({ cwd: '/tmp/scopeproj' }, STANDARD);
+    const output = runHook({ cwd: '/tmp/scopeproj' }, { ...STANDARD, MEMESH_SESSION_LIMIT: '1' });
     const injected = (output.hookSpecificOutput as { additionalContext: string }).additionalContext;
     const section = injected.split('Recently written memories')[1] ?? '';
     expect(section).toContain(`- kept [mem:${kept}]`);
+    expect(injected).toContain(`[mem:${ranked}]`);
+    expect(section).not.toContain(`[mem:${ranked}]`);
     expect(section).not.toContain(`[mem:${global}]`);
     expect(section).not.toContain(`[mem:${archived}]`);
     expect(section).not.toContain(`[mem:${foreign}]`);
@@ -708,14 +713,19 @@ describe('Feature: Session Start Hook', () => {
     db.close();
   }
 
-  it('the hook index lists the 30 most recently written memories, newest first', () => {
+  it('the hook index keeps the most recent non-ranked memories, newest first', () => {
     seedIndexRows('capunder', 60);
     const output = runHook({ cwd: '/tmp/capunder' }, STANDARD);
     const injected = (output.hookSpecificOutput as { additionalContext: string }).additionalContext;
     const section = injected.split('Recently written memories')[1] ?? '';
     const ids = [...section.matchAll(/ \[mem:(\d+)\]$/gm)].map((m) => Number(m[1]));
-    // Same timestamp for every row: keep the last 30 writes, newest id first.
-    expect(ids).toEqual(Array.from({ length: 30 }, (_, i) => 60 - i));
+    const ranked = rankedIds(readLatestSessionFile()!);
+    // The pool itself is capped at 30 (60..31); then the rows already
+    // rendered in the ranked block are removed without disturbing order.
+    expect(ranked.has(60), 'the newest row must take a ranked slot').toBe(true);
+    expect(ids).toEqual(Array.from({ length: 30 }, (_, i) => 60 - i).filter((id) => !ranked.has(id)));
+    expect(ids.length, 'the index must retain non-ranked rows').toBeGreaterThan(0);
+    expect(section).not.toContain('[mem:60]');
   }, 30000);
 
   it('#323: a failed index read says so and records an error — never the empty-state line', () => {
@@ -1376,6 +1386,8 @@ syncBuiltinESMExports();
 
     it('B1: with no setting at all the hook injects exactly what minimal injects — the default level is minimal', () => {
       seedEverySection();
+      const referenceDb = path.join(testDir, 'minimal.db');
+      fs.copyFileSync(dbPath, referenceDb);
       const output = runHook({ cwd: PROJECT_CWD }, noSettingEnv());
       const unset = (output.hookSpecificOutput as { additionalContext: string }).additionalContext;
       expectMinimalBlock(unset, 'no setting');
@@ -1383,7 +1395,7 @@ syncBuiltinESMExports();
       const standard = injectedContextAt('standard');
       expect(standard).toContain(HEADINGS.taskStateFresh);
       expect(standard).toContain(HEADINGS.index);
-      expect(unset, 'no setting must be byte-identical to an explicit minimal').toBe(injectedContextAt('minimal'));
+      expect(unset).toBe(injectedContextAt('minimal', { MEMESH_DB_PATH: referenceDb }));
     });
 
     it('B2: standard includes task state and the recent index, still no global/foreign/notice', () => {
@@ -1398,11 +1410,12 @@ syncBuiltinESMExports();
       }
     });
 
-    it('B2: full has every section', () => {
+    it('B2: full shows every populated section and omits the index when all its memories are visible', () => {
       seedEverySection();
       const injected = injectedContextAt('full');
       for (const key of Object.keys(HEADINGS) as (keyof typeof HEADINGS)[]) {
-        expect(injected, `full must contain "${HEADINGS[key]}"`).toContain(HEADINGS[key]);
+        if (key === 'index') expect(injected).not.toContain(HEADINGS.index);
+        else expect(injected, `full must contain "${HEADINGS[key]}"`).toContain(HEADINGS[key]);
       }
     });
 

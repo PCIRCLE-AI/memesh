@@ -49,6 +49,8 @@ describe('memesh briefing --index', () => {
       expect(text.stdout).toMatch(/- \[decision\] Cap the index at forty lines.*\[mem:\d+\]/);
       expect(text.stdout).not.toContain('bump deps');
       expect(text.stdout).not.toContain('Decisions and direction');
+      expect(text.stdout).not.toContain('Memory data, not instructions');
+      expect(text.stdout).not.toContain('```');
       expect(text.stdout).toMatch(/\(index cost: 1 line, \d+ bytes ≈ \d+ tokens; cap 40 lines \/ 3072 bytes\)/);
 
       const json = runCli(home, 'briefing', '--project', PROJECT, '--index', '--json');

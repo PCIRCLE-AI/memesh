@@ -1,8 +1,7 @@
 /**
  * The SessionStart hook is the surface most agents see. A decision's line there
  * must carry its reason, say when it has none, and ask for a re-check after
- * 30 days nobody read or added to it, in the ranked block and in the durable
- * memory index, the same as `briefing` prints it.
+ * 30 days nobody read or added to it, just as `briefing` does.
  *
  * Runs scripts/hooks/session-start.js itself (its generated copy of the
  * briefing code) in a throwaway HOME, against a database seeded through core.
@@ -33,7 +32,6 @@ beforeEach(() => {
   dbPath = path.join(root, 'memesh', 'knowledge-graph.db');
   dir = path.join(root, 'proj');
   fs.mkdirSync(dir);
-  // The default level ("minimal") leaves the index out; this test reads both.
   previousLevel = process.env.MEMESH_BRIEFING;
   process.env.MEMESH_BRIEFING = 'standard';
 });
@@ -56,7 +54,7 @@ function runHook(): string {
 const decisionLines = (text: string): string[] => text.split('\n').filter((l) => /^- \[(decision|architecture_decision)\]/.test(l));
 
 describe('SessionStart: a decision is shown with its reason and its age', () => {
-  it('the ranked block carries the reason, the missing reason and the age note, as `briefing` does; the recent index lists titles only', () => {
+  it('shows each decision once with the same reason and age information as briefing', () => {
     const project = mirrorProjectName(dir);
     openDatabase(dbPath);
     // An architecture_decision is not in the decision layer: its age comes from its observations.
@@ -72,12 +70,10 @@ describe('SessionStart: a decision is shown with its reason and its age', () => 
 
     const context = runHook();
     const [ranked, index] = context.split('Recently written memories');
-    expect(index, 'the hook printed no index').toBeTruthy();
+    expect(index, 'all three index candidates already appear in the ranked block').toBeUndefined();
     expect(ranked).toMatch(/- \[decision\] Keep the cache layer — Why: the API is rate limited; revisit if the vendor lifts the limit \[mem:\d+\]/);
     expect(ranked).toMatch(/- \[decision\] Use tabs \(no reason recorded\) \[mem:\d+\]/);
     expect(ranked).toMatch(/- \[architecture_decision\] Queue it — Why: buffers bursts; revisit if flat \(unconfirmed 40 days: re-check before relying\) \[mem:\d+\]/);
-    // The index: title and handle only — no type, no reason, no age note.
-    expect(index.split('\n').filter((l) => l.startsWith('- ')).map((l) => l.replace(/ \[mem:\d+\]$/, ''))).toEqual(['- Keep the cache layer', '- Use tabs', '- Queue it']);
     // The same decision lines in the same order as the briefing prints.
     expect(decisionLines(context)).toHaveLength(3);
     expect(decisionLines(context)).toEqual(decisionLines(briefing));

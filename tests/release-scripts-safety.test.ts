@@ -96,48 +96,6 @@ describe('Feature: release scripts never edit the real ~/.memesh', () => {
     expect(code(script)).toMatch(/env -u MEMESH_DIR -u MEMESH_DB_PATH/);
   });
 
-  it('the build-output gate builds before it diffs', () => {
-    // Without this the gate has an unenforced precondition, and an unenforced
-    // precondition is how it reports the exact defect it exists to catch as a
-    // pass: `npm run verify:release` on its own printed "✓ committed build
-    // output is current" having built nothing, which is true of ANY tree whose
-    // dist/ matches HEAD — including one whose source was edited and never
-    // rebuilt. Confirmed by hand: with a one-line edit to
-    // `src/core/version-check.ts` and no build, `git diff -- dist` was empty
-    // (old gate: green tick) and the current script exits 1 naming the two
-    // stale files.
-    const text = read('scripts/check-generated-mirror.mjs');
-    const buildAt = text.search(/npmSync\(\s*\['run',\s*'build'\]/);
-    const diffAt = text.search(/'diff',\s*'--stat'/);
-    expect(buildAt, 'the gate does not run the build').toBeGreaterThan(-1);
-    expect(diffAt, 'the gate does not diff the build outputs').toBeGreaterThan(-1);
-    expect(buildAt, 'the gate diffs before it builds').toBeLessThan(diffAt);
-    // A failed build must fail the gate. Reporting "output is current" because
-    // the compiler crashed is the same class of lie one level up.
-    //
-    // Scoped to the BUILD catch, deliberately. This used to be
-    // `expect(text).toMatch(/catch[\s\S]{0,200}process\.exit\(1\)/)`, and the
-    // script has FOUR `process.exit(1)` calls each preceded by a catch — any
-    // one of them satisfied an unanchored regex, so deleting the exit from the
-    // build catch left this test green. Measured: with that one line removed,
-    // this file passed and so did the whole suite.
-    //
-    // What that costs is not hypothetical. `npm run build` is an `&&` chain
-    // (`check-schema-drift && tsc && generate-hook-core && …`), so a tsc
-    // failure short-circuits it and `scripts/hooks/_generated/` is never
-    // regenerated — the exact hook/core divergence this gate's own docblock
-    // names as the class behind the P0 FTS omission. Falling through to
-    // `git diff --stat` then finds nothing to report and prints a green tick.
-    const buildCatchStart = text.indexOf('} catch (err) {', buildAt);
-    expect(buildCatchStart, 'the build call has no catch').toBeGreaterThan(-1);
-    const buildCatchEnd = text.indexOf('\n}\n', buildCatchStart);
-    expect(buildCatchEnd, 'the build catch is unterminated').toBeGreaterThan(buildCatchStart);
-    expect(
-      text.slice(buildCatchStart, buildCatchEnd),
-      'a failed build no longer fails the gate: it falls through to the diff, which is empty on any tree whose committed output already matches HEAD',
-    ).toContain('process.exit(1)');
-  });
-
   it('accepts staged rebuilt output but rejects stale staged and untracked output', () => {
     const fixture = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'memesh-staged-output-')));
     const run = (command: string, args: string[]) => spawnSync(command, args, {
@@ -156,22 +114,40 @@ describe('Feature: release scripts never edit the real ~/.memesh', () => {
       fs.writeFileSync(path.join(fixture, 'build.mjs'), "import fs from 'node:fs'; for (const name of fs.readdirSync('src/core')) fs.copyFileSync('src/core/' + name, 'dist/core/' + name.replace(/\\.ts$/, '.js'));\n");
       fs.writeFileSync(path.join(fixture, 'src/core/kept.ts'), 'export const kept = true;\n');
       fs.writeFileSync(path.join(fixture, 'dist/core/kept.js'), 'export const kept = true;\n');
+      const beforeInit = run(process.execPath, [path.join(fixture, 'scripts/check-generated-mirror.mjs')]);
+      expect(beforeInit.status).toBe(1);
+      expect(beforeInit.stderr.trim().split('\n')).toHaveLength(1);
       expect(run('git', ['init']).status).toBe(0);
       expect(run('git', ['add', '--', 'src/core/kept.ts', 'dist/core/kept.js']).status).toBe(0);
       const check = () => run(process.execPath, [path.join(fixture, 'scripts/check-generated-mirror.mjs')]);
+      const dependencies = path.join(fixture, 'local-dependencies');
+      fs.mkdirSync(dependencies);
+      fs.symlinkSync(dependencies, path.join(fixture, 'node_modules'), 'junction');
+      fs.writeFileSync(path.join(fixture, '.gitignore'), 'node_modules/\nlocal-dependencies/\n');
+      fs.appendFileSync(path.join(fixture, 'build.mjs'), "if (!fs.existsSync('.git') && fs.lstatSync('node_modules').isSymbolicLink()) throw Error('dependencies still shared');\n");
       const staged = check();
-      expect(staged.status).toBe(0);
+      expect(staged.status, staged.stderr).toBe(0);
       expect(staged.stdout).toContain('build output');
       fs.writeFileSync(path.join(fixture, 'src/core/kept.ts'), 'export const kept = false;\n');
       const stale = check();
       expect(stale.status).toBe(1);
       expect(stale.stderr).toContain('build output is stale');
+      expect(check().stderr).toBe(stale.stderr);
+      expect(run('git', ['diff', '--name-only', '--', 'dist']).stdout).toBe('');
+      // The gate is observational: regenerate deliberately before staging.
+      expect(run(process.execPath, [path.join(fixture, 'build.mjs')]).status).toBe(0);
+      expect(check().status).toBe(1);
       expect(run('git', ['add', '--', 'src/core/kept.ts', 'dist/core/kept.js']).status).toBe(0);
       expect(check().status).toBe(0);
       fs.writeFileSync(path.join(fixture, 'src/core/new.ts'), 'export const added = true;\n');
       const untracked = check();
       expect(untracked.status).toBe(1);
-      expect(untracked.stderr).toContain('untracked build output:');
+      expect(untracked.stderr).toContain('dist/core/new.js');
+      fs.writeFileSync(path.join(fixture, 'build.mjs'), "throw new Error('fixture build failed')");
+      const failed = check();
+      expect(failed.status).toBe(1);
+      expect(failed.stderr).toContain('fixture build failed');
+      expect(fs.existsSync(path.join(fixture, 'dist/core/new.js'))).toBe(false);
     } finally {
       fs.rmSync(fixture, { recursive: true, force: true });
     }

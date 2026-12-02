@@ -222,6 +222,13 @@ function* commitInvocations(command) {
 const VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace']);
 const COMMIT_END = /[\s;&|)`]/;
 const COMMIT_SUBCOMMANDS = ['commit', 'merge', 'cherry-pick', 'revert'];
+export function gitCommitOperation(command) {
+    const invocations = [...commitInvocations(command)];
+    if (invocations.length !== 1)
+        return null;
+    const { end } = invocations[0];
+    return COMMIT_SUBCOMMANDS.find((operation) => command.slice(end - operation.length, end) === operation) ?? null;
+}
 function commitFollowsGit(s, i) {
     let dirs = [];
     for (;;) {

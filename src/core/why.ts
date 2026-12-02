@@ -116,18 +116,18 @@ export function resolveFileCommits(
 ): ResolveCommitsResult {
   const limit = opts.limit ?? 10;
 
-  try {
-    runGit(repoDir, ['rev-parse', '--show-toplevel']);
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    return { commits: [], abstention: code === 'ENOENT' ? 'git_unavailable' : 'not_a_git_repo' };
-  }
-
   // `git ls-files --error-unmatch` fails identically for "not tracked" and
   // "does not exist" — it only checks the index, never the disk. Checked
   // first so a typo'd path is not reported as a real, untracked file.
   if (!existsSync(resolve(repoDir, file))) {
     return { commits: [], abstention: 'file_not_found' };
+  }
+
+  try {
+    runGit(repoDir, ['rev-parse', '--show-toplevel']);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    return { commits: [], abstention: code === 'ENOENT' ? 'git_unavailable' : 'not_a_git_repo' };
   }
 
   try {

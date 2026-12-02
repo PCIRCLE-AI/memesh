@@ -124,8 +124,11 @@ function capEntityForAgent(entity, labelProject, includeRelations = true) {
     return capped;
 }
 export function capRecallForAgent(result, scope) {
-    const bodyEntities = result.entities.map((e) => capEntityForAgent(e, scope !== undefined, false));
-    const detailedEntities = result.entities.map((e) => capEntityForAgent(e, scope !== undefined));
+    const entities = result.retrieval.mode === 'ids'
+        ? result.entities
+        : result.entities.map((entity) => ({ ...entity, reference: `[mem:${entity.id}]` }));
+    const bodyEntities = entities.map((e) => capEntityForAgent(e, scope !== undefined, false));
+    const detailedEntities = entities.map((e) => capEntityForAgent(e, scope !== undefined));
     const totalEntities = bodyEntities.length;
     const responseBudget = RESPONSE_WIRE_MAX_BYTES - RESPONSE_METADATA_RESERVE_BYTES;
     const candidate = (entities, conflicts, results) => agentRecallEnvelope({

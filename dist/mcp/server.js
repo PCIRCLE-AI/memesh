@@ -31462,8 +31462,11 @@ function prioritizeDecisions(decisions, ranked, cap) {
 function hasBriefingContent(lines) {
   return lines.length > 0;
 }
+function sanitizeReferenceLine(line) {
+  return stripControlChars(String(line ?? "").replace(/[\s\u0085\u001c-\u001e]+/g, " ")).replace(/</g, "&lt;").trim();
+}
 function buildReferenceContext(memoryLines) {
-  const safeLines = memoryLines.map((line) => stripControlChars(String(line ?? "").replace(/[\s\u0085\u001c-\u001e]+/g, " ")).replace(/</g, "&lt;").trim());
+  const safeLines = memoryLines.map(sanitizeReferenceLine);
   let longestRun = 0;
   for (const line of safeLines) {
     for (const run of line.match(/`+/g) ?? []) {
@@ -32300,15 +32303,6 @@ function buildMatchExpression(db2, query) {
     return null;
   return renderMatchExpression(dropUbiquitousTerms(db2, terms).slice(0, MAX_QUERY_TERMS));
 }
-function buildRecallMatchExpressions(db2, query) {
-  const broad = buildMatchExpression(db2, query);
-  if (!broad)
-    return null;
-  if (tokenizeQuery(query).length < 3) {
-    return { strict: broad, broad };
-  }
-  return { strict: broad.replaceAll(" OR ", " "), broad };
-}
 function likeTerm(term) {
   return `%${term.replace(/[\\%_]/g, "\\$&")}%`;
 }
@@ -32679,16 +32673,16 @@ var KnowledgeGraph = class {
     const relations = this.relationViewFor(opts);
     if (!query || query.trim() === "") {
       if (opts?.tag) {
-        return { entities: this.listRecentByTag(opts.tag, limit, opts?.includeArchived, opts?.namespace, countAsAccess, relations), fallback: null };
+        return { entities: this.listRecentByTag(opts.tag, limit, opts?.includeArchived, opts?.namespace, countAsAccess, relations), fallback: null, matchStrategy: "recent" };
       }
       if (opts?.projectScope !== void 0) {
-        return { entities: this.listRecentInScope(opts.projectScope, limit, opts?.includeArchived, opts?.namespace, countAsAccess, relations), fallback: null };
+        return { entities: this.listRecentInScope(opts.projectScope, limit, opts?.includeArchived, opts?.namespace, countAsAccess, relations), fallback: null, matchStrategy: "recent" };
       }
-      return { entities: this.listRecent(limit, opts?.includeArchived, opts?.namespace, countAsAccess, 0, relations), fallback: null };
+      return { entities: this.listRecent(limit, opts?.includeArchived, opts?.namespace, countAsAccess, 0, relations), fallback: null, matchStrategy: "recent" };
     }
-    const matchExpressions = buildRecallMatchExpressions(this.db, query);
-    if (matchExpressions === null) {
-      return { entities: [], fallback: null };
+    const matchExpression = buildMatchExpression(this.db, query);
+    if (matchExpression === null) {
+      return { entities: [], fallback: null, matchStrategy: "no_searchable_terms" };
     }
     const statusFilter = opts?.includeArchived ? "" : "AND e.status = 'active'";
     const namespaceFilter = opts?.namespace ? "AND e.namespace = ?" : "";
@@ -32705,7 +32699,7 @@ var KnowledgeGraph = class {
     const exactQuery = foldForExactMatch(query);
     registerFoldFunction(this.db);
     let ftsRows;
-    let strictSelected = false;
+    let matchStrategy = "any_term";
     const fallback = ftsIndexIsCurrent(this.db) ? null : "index_out_of_date";
     const findFtsRows = (ftsQuery) => {
       const queryParams = [ftsQuery, ...scopeParams, exactQuery, exactQuery, limit];
@@ -32727,18 +32721,13 @@ var KnowledgeGraph = class {
     if (fallback) {
       const scanned = this.scanActiveRows(query, tagFilter, namespaceFilter, [...scopeParams, exactQuery, exactQuery, limit]);
       ftsRows = scanned.rows;
-      strictSelected = scanned.strictSelected;
+      matchStrategy = scanned.matchStrategy;
     } else {
       try {
-        ftsRows = findFtsRows(matchExpressions.strict);
-        if (ftsRows.length === 0 && matchExpressions.strict !== matchExpressions.broad) {
-          ftsRows = findFtsRows(matchExpressions.broad);
-        } else if (ftsRows.length > 0 && matchExpressions.strict !== matchExpressions.broad) {
-          strictSelected = true;
-        }
+        ftsRows = findFtsRows(matchExpression);
       } catch (err) {
         if (err instanceof Error && err.message?.includes("fts5"))
-          return { entities: [], fallback: null };
+          return { entities: [], fallback: null, matchStrategy: "index_query_error" };
         throw err;
       }
     }
@@ -32755,7 +32744,7 @@ var KnowledgeGraph = class {
       const archivedNamespaceFilter = opts?.namespace ? "AND e.namespace = ?" : "";
       const likeTerms = archivedLikeTerms(this.db, query);
       registerScanFold(this.db);
-      const termClause = likeTerms.map(() => `(${SQL_SCAN_FOLD}(e.name) LIKE ? ESCAPE '\\' OR ${SQL_SCAN_FOLD}(COALESCE(e.title, '')) LIKE ? ESCAPE '\\' OR ${SQL_SCAN_FOLD}(o.content) LIKE ? ESCAPE '\\')`).join(strictSelected ? " AND " : " OR ");
+      const termClause = likeTerms.map(() => `(${SQL_SCAN_FOLD}(e.name) LIKE ? ESCAPE '\\' OR ${SQL_SCAN_FOLD}(COALESCE(e.title, '')) LIKE ? ESCAPE '\\' OR ${SQL_SCAN_FOLD}(o.content) LIKE ? ESCAPE '\\')`).join(matchStrategy === "all_terms" ? " AND " : " OR ");
       const archivedParams = likeTerms.flatMap((t) => [t, t, t]);
       if (opts?.tag)
         archivedParams.push(opts.tag);
@@ -32783,7 +32772,7 @@ var KnowledgeGraph = class {
     }
     if (countAsAccess)
       this.trackAccess(results.map((e) => e.id));
-    return { entities: results, fallback };
+    return { entities: results, fallback, matchStrategy };
   }
   scanActiveRows(query, tagFilter, namespaceFilter, filterParams) {
     const allTerms = tokenizeQuery(query);
@@ -32800,9 +32789,10 @@ var KnowledgeGraph = class {
     if (allTerms.length >= 3) {
       const strict = run(" AND ");
       if (strict.length > 0)
-        return { rows: strict, strictSelected: true };
+        return { rows: strict, matchStrategy: "all_terms" };
+      return { rows: run(" OR "), matchStrategy: "fallback_any_term" };
     }
-    return { rows: run(" OR "), strictSelected: false };
+    return { rows: run(" OR "), matchStrategy: "any_term" };
   }
   trackAccess(entityIds) {
     trackAccess(this.db, entityIds);
@@ -35062,13 +35052,14 @@ function capEntityForAgent(entity, labelProject, includeRelations = true) {
   return capped;
 }
 function capRecallForAgent(result, scope) {
-  const bodyEntities = result.entities.map((e) => capEntityForAgent(e, scope !== void 0, false));
-  const detailedEntities = result.entities.map((e) => capEntityForAgent(e, scope !== void 0));
+  const entities = result.retrieval.mode === "ids" ? result.entities : result.entities.map((entity) => ({ ...entity, reference: `[mem:${entity.id}]` }));
+  const bodyEntities = entities.map((e) => capEntityForAgent(e, scope !== void 0, false));
+  const detailedEntities = entities.map((e) => capEntityForAgent(e, scope !== void 0));
   const totalEntities = bodyEntities.length;
   const responseBudget = RESPONSE_WIRE_MAX_BYTES - RESPONSE_METADATA_RESERVE_BYTES;
-  const candidate = (entities, conflicts, results) => agentRecallEnvelope({
+  const candidate = (entities2, conflicts, results) => agentRecallEnvelope({
     data_notice: MEMORY_DATA_NOTICE,
-    entities,
+    entities: entities2,
     conflicts,
     retrieval: result.retrieval,
     ...results ? { results } : {},
@@ -35877,22 +35868,24 @@ function searchAndScore(args) {
   const entities = summarizeReplacedHistory(searched.entities).map(shownEntity);
   return {
     entities,
-    relevanceMap: args.query ? buildRelevanceMap(entities) : /* @__PURE__ */ new Map(),
-    fallback: searched.fallback
+    relevanceMap: searched.matchStrategy === "recent" ? /* @__PURE__ */ new Map() : buildRelevanceMap(entities),
+    fallback: searched.fallback,
+    matchStrategy: searched.matchStrategy
   };
 }
 async function recallEnhanced(args) {
-  const { entities, relevanceMap, fallback } = searchAndScore(args);
-  if (args.query) {
+  const { entities, relevanceMap, fallback, matchStrategy } = searchAndScore(args);
+  if (matchStrategy !== "recent") {
     for (const entity of entities) {
       entity.match = { source: "keyword", relevance: relevanceMap.get(entity.name) ?? 0 };
     }
   }
   const limit = args.limit ?? 20;
   const ranked = exactMatchesFirst(rankEntities(entities, relevanceMap), args.query).slice(0, limit);
+  const facts = { match_strategy: matchStrategy, truncated: ranked.length === limit };
   return {
     entities: ranked,
-    retrieval: fallback ? { mode: "scan", degraded: true, reason: fallback, truncated: ranked.length === limit } : { mode: "fts", degraded: false, truncated: ranked.length === limit }
+    retrieval: fallback ? { mode: "scan", degraded: true, reason: fallback, ...facts } : { mode: "fts", degraded: false, ...facts }
   };
 }
 async function recallWithConflicts(args) {
@@ -36581,7 +36574,10 @@ function digestCandidates(db2, project) {
 function groupByIsoWeek(entities) {
   const out = /* @__PURE__ */ new Map();
   for (const e of entities) {
-    const week = isoWeekKey(new Date(e.created_at));
+    const timestamp = parseSqliteUtcMs(e.created_at) ?? (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(e.created_at) ? Date.parse(e.created_at) : NaN);
+    if (!Number.isFinite(timestamp))
+      continue;
+    const week = isoWeekKey(new Date(timestamp));
     if (!out.has(week))
       out.set(week, []);
     out.get(week).push(e);
@@ -36831,6 +36827,7 @@ var NOISE_TYPES2 = /* @__PURE__ */ new Set([
   "session_keypoint",
   "commit",
   "weekly-summary",
+  "weekly_summary",
   "session-insight",
   "session-summary",
   "session_identity",
@@ -36854,20 +36851,33 @@ function countedSql(alias) {
     AND ${alias}.type IN (${COMPRESSED_TYPE_LIST})
     AND json_type(CASE WHEN json_valid(${alias}.metadata) THEN ${alias}.metadata ELSE '{}' END, '$.compacted_into') = 'integer')))`;
 }
-var SYSTEM_TAG_PREFIXES = ["date:", "session:", "project:", "source:", "severity:", "error-pattern:"];
-var SYSTEM_TAG_LITERALS = [
-  "auto",
-  "auto-captured",
-  "auto-tracked",
-  "auto_saved",
-  "session_end",
-  "session-summary",
-  "session-insight",
-  "session_keypoint",
-  "workflow_checkpoint",
-  "scope:project"
-];
 var LEARNING_TYPES = ["lesson_learned", "mistake", "bug_fix", "lesson"];
+function recordedTopics(db2, kinds, limit, useErrorObservation = false) {
+  const errorObservation = useErrorObservation ? `, (
+    SELECT substr(o.content, 8) FROM observations o
+    WHERE o.entity_id = e.id AND o.content GLOB 'Error: ?*'
+    ORDER BY o.id LIMIT 1
+  )` : "";
+  const rows = db2.prepare(`
+    WITH subjects AS (
+      SELECT e.id, coalesce(nullif(trim(e.title), '')${errorObservation}, '') AS topic
+      FROM entities e
+      WHERE e.status = 'active' AND e.type IN (${kinds.map(() => "?").join(",")})
+        AND json_extract(CASE WHEN json_valid(e.metadata) THEN e.metadata ELSE '{}' END, '$.trust') IS NOT 'untrusted'
+    )
+    SELECT topic, COUNT(*) AS count, MAX(id) AS memoryId FROM subjects
+    WHERE trim(topic) <> ''
+    GROUP BY topic ORDER BY count DESC, memoryId DESC LIMIT ?
+  `).all(...kinds, limit);
+  return rows.flatMap((row) => {
+    const text2 = stripControlChars(redactMemoryText(row.topic)).replace(/\s+/g, " ").trim();
+    if (!text2 || !text2.replace(/\*\*\*REDACTED\*\*\*/g, "").trim())
+      return [];
+    const characters = Array.from(text2);
+    const topic = characters.length > 160 ? characters.slice(0, 159).join("") + "\u2026" : text2;
+    return [{ ...row, topic }];
+  });
+}
 function computePatterns(db2, categories) {
   const allCategories = !categories || categories.length === 0;
   let hourDistribution = [];
@@ -36910,27 +36920,8 @@ function computePatterns(db2, categories) {
     `).get(...SESSION_TYPES, ...SESSION_TYPES).c;
     commitsPerSession = totalSessions > 0 ? Math.round(totalCommits / totalSessions * 10) / 10 : 0;
   }
-  let strengths = [];
-  if (allCategories || categories.includes("strengths")) {
-    strengths = db2.prepare(`
-      SELECT type, ROUND(AVG(confidence), 2) as avgConfidence, COUNT(*) as count
-      FROM entities WHERE status = 'active' AND type NOT IN (${AUTO_TYPES.map(() => "?").join(",")})
-      GROUP BY type HAVING count >= 2
-      ORDER BY avgConfidence DESC LIMIT 5
-    `).all(...AUTO_TYPES);
-  }
-  let learningAreas = [];
-  if (allCategories || categories.includes("learningAreas")) {
-    learningAreas = db2.prepare(`
-      SELECT t.tag, COUNT(*) as count FROM tags t
-      JOIN entities e ON t.entity_id = e.id
-      WHERE e.type IN (${LEARNING_TYPES.map(() => "?").join(",")})
-        AND e.status = 'active'
-        ${SYSTEM_TAG_PREFIXES.map(() => "AND t.tag NOT LIKE ?").join("\n        ")}
-        AND t.tag NOT IN (${SYSTEM_TAG_LITERALS.map(() => "?").join(",")})
-      GROUP BY t.tag ORDER BY count DESC LIMIT 10
-    `).all(...LEARNING_TYPES, ...SYSTEM_TAG_PREFIXES.map((p) => `${p}%`), ...SYSTEM_TAG_LITERALS);
-  }
+  const strengths = allCategories || categories.includes("strengths") ? recordedTopics(db2, ["decision"], 5) : [];
+  const learningAreas = allCategories || categories.includes("learningAreas") ? recordedTopics(db2, LEARNING_TYPES, 10, true) : [];
   return {
     workSchedule: { hourDistribution, dayDistribution },
     focusAreas,
@@ -37942,10 +37933,15 @@ function heading(project) {
   const where = project === null ? "" : ` in ${jsonStringLiteral(projectLabel(project))}`;
   return `Recently written memories${where} (newest first; recall a [mem:id] to read one):`;
 }
-function buildRecentIndex(db2, project, asOf = Date.now(), scope = null) {
+function buildRecentIndex(db2, project, asOf = Date.now(), scope = null, rankedLines = []) {
   const pool = readRecentPool(db2, projectAliases(project, scope), asOf);
-  const body = pool.map(recentLine);
-  return { poolIds: pool.map((r) => r.id), shown: pool, lines: pool.length === 0 ? [] : [heading(project), ...body] };
+  const rankedIds = new Set(rankedLines.flatMap((line) => {
+    const match = /^- .* \[mem:(\d+)\]$/u.exec(line);
+    return match ? [Number(match[1])] : [];
+  }));
+  const shown = pool.filter((row) => !rankedIds.has(row.id));
+  const body = shown.map(recentLine);
+  return { poolIds: pool.map((r) => r.id), shown, lines: shown.length === 0 ? [] : [heading(project), ...body] };
 }
 
 // dist/core/briefing-pools.js
@@ -38278,7 +38274,7 @@ function assembleBriefing(project, _recipient, projectIds, continuationScope) {
   const now = Date.now();
   const { candidates: indexCandidates, truncated } = readIndexCandidates(db2, projectName2, ids);
   const index = buildBriefingIndex(indexCandidates, projectName2, now, { truncated });
-  const indexLines = buildRecentIndex(db2, projectName2, now, ids).lines;
+  const indexLines = buildRecentIndex(db2, projectName2, now, ids, lines).lines;
   const block = withRepo.length > 0 && indexLines.length > 0 ? [...withRepo, "", ...indexLines] : [...withRepo, ...indexLines];
   const continuationCwd = continuationScope ? continuationScope.workspace : process.cwd();
   const session2 = continuationScope ? continuationScope.session : process.env.CODEX_THREAD_ID;
@@ -39630,7 +39626,14 @@ async function executeConversationMessageAction(input2, context) {
           const wake = await wakeConversationMessage(result.message, store.wakeTarget(result.message.id), store.machine);
           if (wake.pushed)
             store.recordPush(context.session, result.message.id, wake.route);
-          return { ...receipt, state: wake.pushed ? "pushed" : "queued", wake };
+          return {
+            ...receipt,
+            state: wake.pushed ? "pushed" : "queued",
+            wake,
+            ...result.message.recipient_host === "claude-code" ? {
+              hint: "Live receipt is unconfirmed. Check status with this message_id for read or replied before following up."
+            } : {}
+          };
         } catch {
           return {
             ...receipt,
@@ -39752,7 +39755,7 @@ var rememberShape = {
   why: observationField.optional(),
   note: external_exports.string().max(NOTE_MAX_CHARS).optional(),
   replace: external_exports.boolean().optional(),
-  tags: external_exports.array(external_exports.string().max(255)).max(50).optional(),
+  tags: external_exports.array(external_exports.string().max(255).refine((tag) => tag.trim().length > 0, "A tag cannot be blank.")).max(50).optional(),
   relations: external_exports.array(external_exports.object({ to: external_exports.string().min(1).max(255), type: external_exports.string().min(1).max(100) }).strict()).max(50).optional(),
   namespace: external_exports.enum(NAMESPACES).optional()
 };
@@ -40287,6 +40290,28 @@ var UP_TO_DATE_REFRESH_MS = 60 * 60 * 1e3;
 var UPGRADE_AVAILABLE_REFRESH_MS = 12 * 60 * 60 * 1e3;
 var ANSWER_VALID_MS = 24 * 60 * 60 * 1e3;
 var JUST_UPGRADED_FILE = "just-upgraded.json";
+function pruneExpiredRefreshMarkers(dir, currentVersion, nowMs) {
+  let names;
+  try {
+    names = fs22.readdirSync(dir);
+  } catch {
+    return;
+  }
+  const cutoff = nowMs - 7 * 864e5;
+  for (const name of names) {
+    const previous = /^last-fresh-refresh\.([0-9A-Za-z.+-]+)\.lock$/.exec(name)?.[1];
+    if (!previous || !isStrictlyOlder(previous, currentVersion))
+      continue;
+    const marker = path20.join(dir, name);
+    try {
+      const stat2 = fs22.lstatSync(marker);
+      if (stat2.isFile() && stat2.nlink === 1 && stat2.mtimeMs < cutoff && (typeof process.getuid !== "function" || stat2.uid === process.getuid())) {
+        fs22.unlinkSync(marker);
+      }
+    } catch {
+    }
+  }
+}
 function staleRunningProcessNotice(runningVersion, packageJsonPath3) {
   let onDisk;
   try {
@@ -40299,25 +40324,9 @@ function staleRunningProcessNotice(runningVersion, packageJsonPath3) {
   return `[memesh update] This session started on v${runningVersion}, but v${onDisk} is now installed on disk. Restart this session (or reconnect this MCP server, e.g. Claude Code's /reload-plugins) to use it.`;
 }
 function isStrictlyOlder(a, b) {
-  const parse3 = (v) => {
-    const [main2, ...rest] = String(v).split(/[-+]/);
-    const nums = main2.split(".").map((s) => Number.parseInt(s, 10));
-    return { nums, tail: rest.join("-") };
-  };
-  const pa = parse3(a);
-  const pb = parse3(b);
-  const len = Math.max(pa.nums.length, pb.nums.length);
-  for (let i = 0; i < len; i++) {
-    const ai = Number.isFinite(pa.nums[i]) ? pa.nums[i] : 0;
-    const bi = Number.isFinite(pb.nums[i]) ? pb.nums[i] : 0;
-    if (ai !== bi)
-      return ai < bi;
-  }
-  if (pa.tail && !pb.tail)
-    return true;
-  if (!pa.tail && pb.tail)
-    return false;
-  return pa.tail < pb.tail;
+  const current = parseSemVer(a);
+  const next = parseSemVer(b);
+  return current !== null && next !== null && compareSemVerPrecedence(current, next) < 0;
 }
 function parseIso(value) {
   if (typeof value !== "string")
@@ -40491,6 +40500,7 @@ var AUTO_UPDATE_REASONS = {
   channelUnsupported: "no update: this install channel cannot update itself (source checkout, project-local or unknown)",
   registryUnreachable: "no update: the npm registry did not answer",
   upToDate: "already on the newest version for this channel",
+  aheadOfLatest: "installed version is ahead of npm latest",
   bumpNotPermitted: "no update: the policy does not permit this kind of version bump",
   sourceNotVerified: "not installed: the package source could not be verified",
   tarballMismatch: "not installed: the downloaded package does not match the verified one",
@@ -41259,6 +41269,7 @@ function spawnCacheRefresh(dir, currentVersion, now) {
     if (!fs25.existsSync(fileURLToPath3(helperUrl)))
       return false;
     const tag = /^[0-9A-Za-z.+-]+$/.test(currentVersion) ? currentVersion : "unknown";
+    pruneExpiredRefreshMarkers(dir, tag, now.getTime());
     marker = path23.join(dir, `last-fresh-refresh.${tag}.lock`);
     try {
       if (now.getTime() - fs25.statSync(marker).mtimeMs < FRESH_CHECK_THROTTLE_MS)
@@ -41526,7 +41537,7 @@ var TOOL_DEFINITIONS = [
         },
         project: {
           anyOf: [{ type: "string", minLength: 1 }, { const: false }],
-          description: 'The project this memory belongs to. Omit it to use a "project:<id>" tag if you gave one, else the project this session is bound to (MEMESH_PROJECT_ROOT, or the client\u2019s workspace root). Pass false for a memory that belongs to no project \u2014 a preference, a general lesson, team knowledge; it needs no binding. With no project, no tag and no binding the call is refused with workspace_unavailable. A write may change only a memory of the same project (or, with false, one that has none).'
+          description: 'Full project ID from the `project` field returned by `briefing` (CLI: `memesh briefing --json`). Use the same ID in `project:<id>` tags. Omit it to use a "project:<id>" tag if you gave one, else the project this session is bound to (MEMESH_PROJECT_ROOT, or the client\u2019s workspace root). Pass false for a memory that belongs to no project \u2014 a preference, a general lesson, team knowledge; it needs no binding. With no project, no tag and no binding the call is refused with workspace_unavailable. A write may change only a memory of the same project (or, with false, one that has none).'
         }
       },
       additionalProperties: false,
@@ -41541,7 +41552,7 @@ var TOOL_DEFINITIONS = [
   },
   {
     name: "recall",
-    description: "Search stored knowledge with full-text search, or retrieve exact memory IDs. Use ids (1\u201320 positive integers) without query, tag or cross_project. ID results report found, archived, unavailable or omitted; only found memories include content and a mem-fetched reference. Retry omitted results individually; an item still omitted on its own cannot fit the response limit. Selectors: `project` (that project, memories with no project, global ones that are not untrusted, and from any project its decisions, lessons and preferences that are not untrusted and not from its memory folder, plus that folder's trusted preferences and feedback; false = the same without a project of its own), `tag` (exactly that tag) or `cross_project` (every project; a `tag` given with it is ignored). `project` cannot be combined with `tag` or `cross_project`. With none, it uses the project this session is bound to (MEMESH_PROJECT_ROOT, or the client\u2019s workspace root) the same way, or the same without a project of its own when nothing is bound; the detail of another project (commits, session summaries, handoffs, notes) is never included; a launch or workspace root that is set but cannot be resolved is refused with the reason; the response says what it searched (`scope`) and each result carries its `projects` ([] for none). A result carries `archived_relations_omitted` when it leaves out relations to archived memories (a `supersedes` link is kept, its archived far end too, when that end is in the scope searched); add `include_archived` to see them. Call with no query to list recent memories. One- and two-term queries use OR matching; queries with three or more terms try strict all-term matching first and fall back to OR only when strict matching has no hits, with results ranked by relevance. Results are capped for size: each entity's observations+tags at 8 KB, the whole response at 32 KB; a capped entity carries `truncated` with the full shown/total counts, and the response carries `truncated`/`entities_omitted` when anything was cut. `file:*` tags are never included \u2014 they exist for pre-edit lookups, not for reading.",
+    description: "Search stored knowledge with full-text search, or retrieve exact memory IDs. Use ids (1\u201320 positive integers) without query, tag or cross_project. ID results report found, archived, unavailable or omitted; only found memories include content and a mem-fetched reference. Retry omitted results individually; an item still omitted on its own cannot fit the response limit. Selectors: `project` (that project, memories with no project, global ones that are not untrusted, and from any project its decisions, lessons and preferences that are not untrusted and not from its memory folder, plus that folder's trusted preferences and feedback; false = the same without a project of its own), `tag` (exactly that tag) or `cross_project` (every project; a `tag` given with it is ignored). `project` cannot be combined with `tag` or `cross_project`. With none, it uses the project this session is bound to (MEMESH_PROJECT_ROOT, or the client\u2019s workspace root) the same way, or the same without a project of its own when nothing is bound; the detail of another project (commits, session summaries, handoffs, notes) is never included; a launch or workspace root that is set but cannot be resolved is refused with the reason; the response says what it searched (`scope`) and each result carries its `projects` ([] for none). A result carries `archived_relations_omitted` when it leaves out relations to archived memories (a `supersedes` link is kept, its archived far end too, when that end is in the scope searched); add `include_archived` to see them. Each search or recent result has a `reference` such as `[mem:123]`. Call with no query to list recent memories. The keyword index matches any query term and ranks by relevance. Read retrieval.match_strategy for the matching rule actually used, including when a stale index requires a scan. Results are capped for size: each entity's observations+tags at 8 KB, the whole response at 32 KB; a capped entity carries `truncated` with the full shown/total counts, and the response carries `truncated`/`entities_omitted` when anything was cut. `file:*` tags are never included \u2014 they exist for pre-edit lookups, not for reading.",
     inputSchema: {
       type: "object",
       properties: {
@@ -41554,7 +41565,7 @@ var TOOL_DEFINITIONS = [
         },
         query: {
           type: "string",
-          description: "Search query. One- and two-term queries use OR matching; three or more terms use strict all-term matching first, then OR fallback if strict matching has no hits. Results are ranked by relevance (BM25); only the first 32 surviving terms are used, and words present in most of the corpus are ignored as noise. Leave empty to list recent."
+          description: "Search query. The keyword index matches any query term. Results are ranked by relevance (BM25); only the first 32 surviving terms are used, and words present in most of the corpus are ignored as noise. Leave empty to list recent."
         },
         tag: {
           type: "string",
@@ -41579,7 +41590,7 @@ var TOOL_DEFINITIONS = [
         },
         project: {
           anyOf: [{ type: "string", minLength: 1 }, { const: false }],
-          description: "Search this project plus memories with no project, global ones that are not untrusted, and from any project its decisions, lessons and preferences that are not untrusted and not from its memory folder, plus that folder's trusted preferences and feedback; false searches the same without a project of its own. Cannot be combined with `tag` or `cross_project`. Omit it to use the bound project."
+          description: "Full project ID from the `project` field returned by `briefing` (CLI: `memesh briefing --json`). Use the same ID in `project:<id>` tags. Search this project plus memories with no project, global ones that are not untrusted, and from any project its decisions, lessons and preferences that are not untrusted and not from its memory folder, plus that folder's trusted preferences and feedback; false searches the same without a project of its own. Cannot be combined with `tag` or `cross_project`. Omit it to use the bound project."
         }
       },
       additionalProperties: false
@@ -41587,7 +41598,7 @@ var TOOL_DEFINITIONS = [
   },
   {
     name: "forget",
-    description: "Archive an entity (soft-delete) or remove a specific observation when the user asks to forget it. A same-project original-name match takes priority, including its qualified name; otherwise uses the supplied name for ordinary forgetting. This is not a project-based refusal to forget an explicitly named memory. Archived entities are hidden from recall but preserved in the database. To remove just one observation, pass the observation parameter.",
+    description: "Archive an entity (soft-delete) or remove a specific observation when the user asks to forget it. A same-project original-name match takes priority, including its qualified name; otherwise uses the supplied name for ordinary forgetting. This is not a project-based refusal to forget an explicitly named memory. Archived entities are hidden from recall but preserved in the database. To remove just one observation, pass the observation parameter. If the name is not found, use `recall` and retry with the exact `name` from the matching result.",
     inputSchema: {
       type: "object",
       properties: {
@@ -41653,7 +41664,7 @@ var TOOL_DEFINITIONS = [
         },
         project: {
           anyOf: [{ type: "string", minLength: 1 }, { const: false }],
-          description: "The project the lesson belongs to; false for a general lesson with no project. Omit it to use the bound project."
+          description: "Full project ID from the `project` field returned by `briefing` (CLI: `memesh briefing --json`). Use the same ID in `project:<id>` tags. Pass false for a general lesson with no project. Omit it to use the bound project."
         }
       },
       required: ["error", "fix"],
@@ -41668,7 +41679,7 @@ var TOOL_DEFINITIONS = [
       properties: {
         project: {
           type: "string",
-          description: "Project name. Omit to use the project this session is bound to (MEMESH_PROJECT_ROOT, or the client\u2019s workspace root); with no binding the call is refused with workspace_unavailable."
+          description: "Full project ID from the `project` field returned by `briefing` (CLI: `memesh briefing --json`). Use the same ID in `project:<id>` tags. Omit to use the project this session is bound to (MEMESH_PROJECT_ROOT, or the client\u2019s workspace root); with no binding the call is refused with workspace_unavailable."
         },
         goal: { type: "string", description: "What this work is FOR \u2014 the outcome being aimed at" },
         next: { type: "string", description: "The next concrete step" },
@@ -41686,7 +41697,7 @@ var TOOL_DEFINITIONS = [
       properties: {
         project: {
           type: "string",
-          description: "Project name. Omit to use the project this session is bound to (MEMESH_PROJECT_ROOT, or the client\u2019s workspace root); with no binding the call is refused with workspace_unavailable."
+          description: "Full project ID from the `project` field returned by `briefing` (CLI: `memesh briefing --json`). Use the same ID in `project:<id>` tags. Omit to use the project this session is bound to (MEMESH_PROJECT_ROOT, or the client\u2019s workspace root); with no binding the call is refused with workspace_unavailable."
         },
         recipient: {
           type: "string",
@@ -41698,7 +41709,7 @@ var TOOL_DEFINITIONS = [
   },
   {
     name: "user_patterns",
-    description: "Analyze user work patterns from existing memory. Returns: work schedule (peak hours/days), focus areas, workflow metrics (commits per session, total sessions and commits), knowledge strengths, and learning areas. Use it when the task needs context about how the user works, such as their schedule or focus areas; it is not part of loading a session.",
+    description: "Analyze user work patterns from existing memory. Returns: work schedule (peak hours/days), focus areas, workflow metrics (commits per session, total sessions and commits), recorded decision topics, and recorded lesson topics. Decision and lesson sections are shown when they have evidence. Use it when the task needs context about how the user works, such as their schedule or focus areas; it is not part of loading a session.",
     inputSchema: {
       type: "object",
       properties: {
@@ -41972,11 +41983,12 @@ ${paragraph.text}`)
         project,
         projectIds: project === void 0 ? void 0 : boundIdsFor(project, requestContext)
       });
+      const findExactName = "Use `recall` to find the memory, then retry with the exact `name` from the matching result.";
       if (result.archived === false) {
-        return fail(result.message ?? `Entity "${r.data.name}" not found`);
+        return fail(`${result.message ?? `Entity "${r.data.name}" not found`}. ${findExactName}`);
       }
       if (result.observation_removed === false) {
-        return fail(result.entity_found ? `Entity "${r.data.name}" has no observation matching that text (${result.remaining_observations} observation(s) present).` : `Entity "${r.data.name}" not found`);
+        return fail(result.entity_found ? `Entity "${r.data.name}" has no observation matching that text (${result.remaining_observations} observation(s) present).` : `Entity "${r.data.name}" not found. ${findExactName}`);
       }
       return ok(result);
     }
@@ -42060,21 +42072,13 @@ ${paragraph.text}`)
         lines.push(`Commits per session: ${data.workflow.commitsPerSession}`);
         lines.push(`Total sessions: ${data.workflow.totalSessions} | Total commits: ${data.workflow.totalCommits}`);
       }
-      if (allCategories || cats.includes("strengths")) {
-        lines.push("", "### Strengths (types with 2+ memories, by average confidence)");
-        if (data.strengths.length > 0) {
-          lines.push("- " + data.strengths.map((s) => `${s.type} (avg confidence ${s.avgConfidence})`).join(", "));
-        } else {
-          lines.push("No strength data yet.");
-        }
-      }
-      if (allCategories || cats.includes("learningAreas")) {
-        lines.push("", "### Learning Areas");
-        if (data.learningAreas.length > 0) {
-          lines.push("- " + data.learningAreas.map((l) => l.tag).join(", "));
-        } else {
-          lines.push("No learning area data yet.");
-        }
+      for (const [heading2, topics] of [
+        ["Strengths (recorded decisions)", data.strengths],
+        ["Learning Areas (recorded lessons)", data.learningAreas]
+      ]) {
+        if (topics.length === 0)
+          continue;
+        lines.push("", `### ${heading2}`, buildReferenceContext(topics.map(({ topic, count, memoryId }) => `- ${topic} (${count} ${count === 1 ? "record" : "records"}; example memory ID ${memoryId})`)));
       }
       return { content: [{ type: "text", text: lines.join("\n") }] };
     }
@@ -42146,6 +42150,7 @@ var server = new Server({ name: "memesh", version: packageVersion2 }, { capabili
 
 ${DEFAULT_CITATION_INSTRUCTION}` });
 var closing = false;
+var reportedRootFailures = /* @__PURE__ */ new Set();
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
   tools: TOOL_DEFINITIONS.map((t) => ({
     name: t.name,
@@ -42174,9 +42179,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
           maxTotalTimeout: 3e3
         });
         workspaceRootUris = listed.roots.map((root) => root.uri);
-      } catch {
+      } catch (error62) {
         workspaceRootUris = [];
         rootsUnreadable = true;
+        const reason = error62 instanceof McpError && error62.code === ErrorCode.RequestTimeout ? "timed out" : "failed";
+        if (!extra.signal.aborted && !reportedRootFailures.has(reason)) {
+          reportedRootFailures.add(reason);
+          process.stderr.write(`[memesh mcp] roots/list ${reason}; workspace binding could not be verified.
+`);
+        }
       }
     }
   }

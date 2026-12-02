@@ -797,23 +797,17 @@ export function hasBriefingContent(lines: readonly string[]): boolean {
  * Pinned by `tests/hooks/reference-context-fence.test.ts`, which fails if
  * any of the three is removed.
  */
-export function buildReferenceContext(memoryLines: ReadonlyArray<string | null | undefined>): string {
+export function sanitizeReferenceLine(line: string | null | undefined): string {
   // The control characters below ARE the point: U+001C-U+001E and U+0085 are
   // line separators that `\s` does not match, and this is the trust boundary
   // that has to guarantee no memory can introduce a line break. Matching them
   // is the fix, not an oversight — hence the disable on the next line.
-  const safeLines = memoryLines.map((line) =>
-    stripControlChars(
-      String(line ?? '')
-        // eslint-disable-next-line no-control-regex
-        .replace(/[\s\u0085\u001c-\u001e]+/g, ' ')
-    )
-      // A memory cannot spell a tag (a closing system-reminder, an intent
-      // marker) that the reader of this block would take as its own. `<`
-      // is shown as `&lt;`: readable, and nothing in a memory is a tag.
-      .replace(/</g, '&lt;')
-      .trim()
-  );
+  // eslint-disable-next-line no-control-regex
+  return stripControlChars(String(line ?? '').replace(/[\s\u0085\u001c-\u001e]+/g, ' ')).replace(/</g, '&lt;').trim();
+}
+
+export function buildReferenceContext(memoryLines: ReadonlyArray<string | null | undefined>): string {
+  const safeLines = memoryLines.map(sanitizeReferenceLine);
 
   let longestRun = 0;
   for (const line of safeLines) {

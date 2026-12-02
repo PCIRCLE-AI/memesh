@@ -245,9 +245,9 @@ cleared after 24 hours; reinjection starts a new counting window without
 replaying old transcript entries. Ordinary `[mem:id]` text in a tool
 result does not count as an assistant citation.
 
-One or two words match any of them. Three or more must all match, with an
-any-word fallback only when nothing matches all — so search with a few
-specific keywords rather than a whole sentence. Results are ranked by relevance.
+The keyword index matches any term and ranks by relevance. Use a few
+specific terms if a broad question returns unrelated memories.
+Read `retrieval.match_strategy` for the matching rule the response used.
 
 ### Old info needs updating
 ```bash

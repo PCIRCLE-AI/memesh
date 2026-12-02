@@ -1738,6 +1738,37 @@ syncBuiltinESMExports();
       expect(result).toContain('unicode-dir-note');
     });
 
+    it.each(['@', '+', '=', '%', '$'])('recalls paths with %s in a directory without shrinking a wrong path', (symbol) => {
+      const dir = `part${symbol}root`;
+      const filePath = path.join(testDir, dir, 'CLAUDE.md');
+      const db = createTestDb();
+      addEntity(db, 'right-directory-note', `See ${filePath} first`);
+      addEntity(db, 'wrong-directory-note', `See other${symbol}${dir}/CLAUDE.md first`);
+      db.close();
+
+      const result = runHook({ tool_input: { file_path: filePath } });
+      expect(result).toContain('right-directory-note');
+      expect(result).not.toContain('wrong-directory-note');
+    });
+
+    it('preserves the path prefix through bidi markers before the basename', () => {
+      const filePath = path.join(testDir, 'other', 'CLAUDE.md');
+      const db = createTestDb();
+      addEntity(db, 'same-bidi-path', 'See other/\u200eCLAUDE.md first');
+      addEntity(db, 'unrelated-bidi-path', 'See docs/\u200eCLAUDE.md first');
+      addEntity(db, 'override-bidi-path', 'See other/\u202eCLAUDE.md first');
+      db.close();
+
+      const result = runHook({ tool_input: { file_path: filePath } });
+      expect(result).toContain('same-bidi-path');
+      expect(result).not.toContain('unrelated-bidi-path');
+      expect(result).not.toContain('override-bidi-path');
+      const { containsFileNameLiterally } = require('../../scripts/hooks/_shared.js');
+      const editedPath = { relPath: 'other/CLAUDE.md', absPath: '/repo/other/CLAUDE.md' };
+      expect(containsFileNameLiterally('See other/\u200e\u2067CLAUDE.md first', 'CLAUDE.md', editedPath)).toBe(true);
+      expect(containsFileNameLiterally('See docs/\u200e\u2067CLAUDE.md first', 'CLAUDE.md', editedPath)).toBe(false);
+    });
+
     it('(round 4, finding 3) documented decision: a non-ASCII letter directly before an ASCII basename is a bare mention, not a boundary break', () => {
       // Explicit, tested statement of the round-3 behaviour Codex asked to
       // be made a decision rather than an accident: FILENAME_EMBED_BEFORE

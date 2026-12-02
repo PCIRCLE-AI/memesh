@@ -78,8 +78,8 @@
     },
     {
       "path": "scripts/hooks/_generated/capture-liveness.js",
-      "sha256": "adeed62a53fa5e80acf0520458a6f18c1e0763c06b72f7d81faeb93d8681904e",
-      "bytes": 29475
+      "sha256": "f87ac049cd528111865440ab7386325da8236a3eec7c16f9fa838783b33be971",
+      "bytes": 29788
     },
     {
       "path": "scripts/hooks/_generated/citation-rule.js",
@@ -183,8 +183,8 @@
     },
     {
       "path": "scripts/hooks/_generated/recent-index.js",
-      "sha256": "a7554ecd212c76383b8509c8de2c4ff865e37253be877154b6fefa2d6496f5c5",
-      "bytes": 5770
+      "sha256": "9844e93dea2a86bcce000405905dc6ec9f58f43b7ab92043ecbaad56e3e3d731",
+      "bytes": 6021
     },
     {
       "path": "scripts/hooks/_generated/repo-state.js",
@@ -243,8 +243,8 @@
     },
     {
       "path": "scripts/hooks/_generated/update-notice.js",
-      "sha256": "4daaa3f9fc33b3a210f07d839f2ab558ca9565c4b251d0a7324016cdf34353ae",
-      "bytes": 7304
+      "sha256": "b08ce87b6c4e8876b2a8f53b684f569c1ffc0a736d0d0e049e2d4e6da1c668e8",
+      "bytes": 7624
     },
     {
       "path": "scripts/hooks/_generated/windows-permissions.js",
@@ -253,13 +253,13 @@
     },
     {
       "path": "scripts/hooks/_generated/work-topology.js",
-      "sha256": "0415da742e02631560f7aefe6389bf9f9128a34a1d2877fe4814292336dfce93",
-      "bytes": 17380
+      "sha256": "f4680ff3c3750ce7b426955a7944b40ca87cfb2170ca93894bf25f87846f4453",
+      "bytes": 17425
     },
     {
       "path": "scripts/hooks/_shared.js",
-      "sha256": "cc5a60893957cc8990e8d86001ef9858aa351d3183f01bf5a0ceafc95f0c310a",
-      "bytes": 127736
+      "sha256": "764725c8b4770ae4475915e9ca7e08d38368827fd6c858a7215964b1e5a1dabc",
+      "bytes": 127586
     },
     {
       "path": "scripts/hooks/_stop-notes.js",
@@ -283,8 +283,8 @@
     },
     {
       "path": "scripts/hooks/guard-check.js",
-      "sha256": "4b35bc84e99f0281636ca9e1ef60cf8f55136d16ab839f4648f7196a1e7bea2a",
-      "bytes": 4933
+      "sha256": "60f781f5226c84c958cb832ef8048588c658a5c5b6fc468bbb3c322b639b7084",
+      "bytes": 5082
     },
     {
       "path": "scripts/hooks/messages.js",
@@ -293,13 +293,13 @@
     },
     {
       "path": "scripts/hooks/post-commit.js",
-      "sha256": "44fcd68ccf5512cbf90668d591997eb617c2f9e9dd18dce3d764a3e1b967cde1",
-      "bytes": 22991
+      "sha256": "8af37c760ebdb658ce8eef0efb760f3ab5ea2a6bd0248e1ebc3dddfcb51534e3",
+      "bytes": 23696
     },
     {
       "path": "scripts/hooks/pre-edit-recall.js",
-      "sha256": "41f4f003464b4bd0065b5b505c20a0c2eb285890a9117dcb13355bf127330f24",
-      "bytes": 42188
+      "sha256": "0352f33c253c76a4fc672c0c14c318f87a3690d2d80726cca5c83bf7baa91efc",
+      "bytes": 41734
     },
     {
       "path": "scripts/hooks/prompt-recall.js",
@@ -308,8 +308,8 @@
     },
     {
       "path": "scripts/hooks/session-start.js",
-      "sha256": "680f6fe54ab839b6a06faff21a96af4e36914e9b32ce26d0ece2341db8f8d5ee",
-      "bytes": 98815
+      "sha256": "c86b65f22b09ed1f3ed59c7d264322835eed632af720674186c30924078f09b5",
+      "bytes": 98919
     },
     {
       "path": "scripts/hooks/session-summary.js",
@@ -333,8 +333,8 @@
     },
     {
       "path": "skills/memesh/SKILL.md",
-      "sha256": "9b0c54c6f066b6d07b26c4f505cd4e2874642f1f7db9de02e59c3b017d886457",
-      "bytes": 23678
+      "sha256": "c54b70e91ac23bbeb9beb0d41633fec0a58f4a12e876d5b2014e2bb92136c39e",
+      "bytes": 23655
     }
   ]
 }

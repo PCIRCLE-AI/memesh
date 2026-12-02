@@ -75,6 +75,7 @@ export {
 } from './_generated/capture-liveness.js';
 export {
   resolveUpdateNotice,
+  pruneExpiredRefreshMarkers,
   shouldRefreshUpdateCache,
   readJustUpgradedMarker,
   writeJustUpgradedMarker,
@@ -128,6 +129,14 @@ export function guardWarningLines(matches, toolName) {
     lines.push(`- [guard] ${redactMemoryText(g.message)} [mem:${g.lessonId}]`);
   }
   return lines;
+}
+
+/** Deliver one complete response before doing work that may wait on the database. */
+export function emitPreToolUseContext(additionalContext) {
+  const output = JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext } });
+  return new Promise((resolve, reject) => {
+    process.stdout.write(output + '\n', err => err ? reject(err) : resolve());
+  });
 }
 
 /** How long the fire counter waits for another writer's lock, in ms. Exported
@@ -1054,7 +1063,9 @@ export function pluginRootIsHookRoot(env) {
   try {
     answer = realpathSync(root) === realpathSync(HOOK_PLUGIN_ROOT);
   } catch (err) {
-    try { process.stderr.write(`[memesh] PLUGIN_ROOT could not be resolved (${err?.code ?? 'error'}); host recorded as not codex\n`); } catch {}
+    if (detectHookHost(null, env, { pluginRootIsHookRoot: false }) === 'unknown') {
+      try { process.stderr.write(`[memesh] PLUGIN_ROOT could not be resolved (${err?.code ?? 'error'}); host unknown\n`); } catch {}
+    }
   }
   pluginRootAnswers.set(root, answer);
   return answer;
@@ -1380,9 +1391,9 @@ const FILENAME_EMBED_AFTER_INVISIBLE = /[\p{M}\p{Cf}]/u;
 // the character after them decides, exactly as if they were not there:
 // "CLAUDE.md\u200Fقبل" confirms, "CLAUDE.md\u200Ebak" does not. The two
 // OVERRIDES (LRO U+202D, RLO U+202E) are not skipped: they reorder the text
-// that follows, which is how a name is spoofed, so they reject. This is the
-// AFTER side only; the BEFORE class is ASCII-only by its own decision above.
+// that follows, which is how a name is spoofed, so they reject.
 const BIDI_TRANSPARENT = /[\u061C\u200E\u200F\u202A-\u202C\u2066-\u2069]/;
+const BIDI_OVERRIDE = /[\u202D\u202E]/;
 /** Index of the first UTF-16 unit at or after `i` that is not a transparent bidi control (all of them are BMP). */
 function skipBidiTransparent(text, i) {
   while (i < text.length && BIDI_TRANSPARENT.test(text[i])) i++;
@@ -1419,7 +1430,7 @@ function codePointAt(text, i) {
 // of the text, before the letter). The first used to confirm because the walk
 // stopped at the `~`; the second because the drive-letter splice fired, which
 // it no longer does. Neither string is a path that names the edited file.
-const PATH_TOKEN_CHAR = /[\p{L}\p{M}\p{N}_.~\-/\\]/u;
+const PATH_TOKEN_CHAR = /[\p{L}\p{M}\p{N}_.~@+=%$\-/\\]/u;
 // A single ASCII drive letter immediately followed by `:` — the two
 // characters `pathMentionMatches` splices onto the front of a walked-back
 // token when they precede it exactly, so "C:\repo\...\CLAUDE.md" is not
@@ -1559,7 +1570,10 @@ export function containsFileNameLiterally(text, needle, editedPath = null) {
     const idx = haystack.indexOf(target, from);
     if (idx === -1) return false;
     const matchEnd = idx + target.length;
-    const before = idx > 0 ? haystack[idx - 1] : '';
+    let beforeAt = idx - 1;
+    while (beforeAt >= 0 && BIDI_TRANSPARENT.test(haystack[beforeAt])) beforeAt--;
+    const before = haystack[beforeAt] ?? '';
+    if (BIDI_OVERRIDE.test(before)) { from = idx + 1; continue; }
     // Whole code points, not UTF-16 units: half of a surrogate pair is never
     // `\p{L}`/`\p{Cf}`, so an astral letter or format character would slip
     // through. Transparent bidi controls are stepped over first.
@@ -1584,7 +1598,7 @@ export function containsFileNameLiterally(text, needle, editedPath = null) {
       // position-preserving per-character map, so `idx`/`matchEnd` (computed
       // against the folded `haystack`) are valid indices into `normalizedText`
       // too — same positions, just the original casing at each one.
-      if (pathMentionMatches(normalizedText, idx, matchEnd, editedPath)) return true;
+      if (pathMentionMatches(normalizedText, beforeAt + 1, idx, matchEnd, editedPath)) return true;
       from = idx + 1;
       continue;
     }
@@ -1675,9 +1689,9 @@ function foldFinalPathSegment(p) {
  * no way to resolve it without knowing the mention's OWN base directory,
  * and guessing which file it would resolve to is worse than declining.
  */
-function pathMentionMatches(text, matchStart, matchEnd, editedPath) {
+function pathMentionMatches(text, prefixEnd, matchStart, matchEnd, editedPath) {
   if (!editedPath) return false;
-  let start = matchStart;
+  let start = prefixEnd;
   while (start > 0 && PATH_TOKEN_CHAR.test(text[start - 1])) start--;
   // Windows drive letter: "C:" immediately precedes where the walk stopped.
   if (
@@ -1688,7 +1702,7 @@ function pathMentionMatches(text, matchStart, matchEnd, editedPath) {
   ) {
     start -= 2;
   }
-  let token = text.slice(start, matchEnd).replace(/\\/g, '/');
+  let token = (text.slice(start, prefixEnd) + text.slice(matchStart, matchEnd)).replace(/\\/g, '/');
   if (token.split('/').includes('..')) return false;
   while (token.startsWith('./')) token = token.slice(2);
   if (token.length === 0) return false;
@@ -1838,6 +1852,14 @@ function captureEntityInner(db, { name, type, observations: rawObservations, tag
     return { id, isNew: false, archived: true };
   }
 
+  const savedMetadata = parseEntityMetadata(row.metadata);
+  if (row.metadata != null && (!savedMetadata || Array.isArray(savedMetadata))) {
+    // The original row may contain forget markers that capture must respect.
+    throw Object.assign(new Error('Unparseable metadata on automatic capture target'), {
+      code: 'MEMESH_CAPTURE_METADATA_INVALID',
+    });
+  }
+
   // Title update on an EXISTING entity — INSERT OR IGNORE never touches
   // `title` when the row already exists, so mirror knowledge-graph.ts's
   // createEntity(): only an explicit, actually-different value writes
@@ -1850,31 +1872,10 @@ function captureEntityInner(db, { name, type, observations: rawObservations, tag
   const titleToWrite = title !== undefined ? title : (replace || previousTitle == null || previousTitle === '' ? derivedTitle ?? undefined : undefined);
   if (!isNew && titleToWrite !== undefined && titleToWrite !== previousTitle) {
     db.prepare('UPDATE entities SET title = ? WHERE id = ?').run(titleToWrite, id);
-    // Keep the heuristic mark in step with the write. Heal corrupted metadata
-    // (replace with {}) instead of leaving it — a corrupted metadata row would
-    // otherwise never get title_source stamped and remain permanently broken.
-    const metaRow = db.prepare('SELECT metadata FROM entities WHERE id = ?').get(id);
-    let meta = parseEntityMetadata(metaRow?.metadata);
-    // Heal corrupted metadata: if parse returned null but metadata field exists,
-    // it's corrupted — replace with {} and log the healing.
-    if (!meta && metaRow?.metadata) {
-      try {
-        // The id, not the name. The id is what a maintainer needs to look
-        // the row up; the name is user-authored content, and this line goes
-        // to a stderr stream the user may paste anywhere.
-        process.stderr.write(
-          `MeMesh: healed corrupted metadata for entity ${id}. ` +
-          `Original value was unparseable; replaced with {}.\n`,
-        );
-      } catch { /* stderr gone */ }
-      meta = {};
-      // Write the healed metadata immediately so it doesn't get skipped again
-      db.prepare('UPDATE entities SET metadata = ? WHERE id = ?').run('{}', id);
-    }
     // Stamp title_source on every title write (not just initial). This keeps
     // the source field synchronized with the current title, per Fix C3.
     if (titleToWrite != null) {
-      const updatedMeta = { ...(meta ?? {}), title_source: 'heuristic' };
+      const updatedMeta = { ...savedMetadata, title_source: 'heuristic' };
       db.prepare('UPDATE entities SET metadata = ? WHERE id = ?')
         .run(JSON.stringify(updatedMeta), id);
     }
@@ -1950,7 +1951,7 @@ function captureEntityInner(db, { name, type, observations: rawObservations, tag
   // `readExisting: false` after a replace: the rows a plain SELECT would find
   // were just DELETEd above (same transaction), so the read is skipped — not a
   // second dedup path.
-  const forgotten = parseEntityMetadata(row.metadata)?.forgotten_observation_hashes;
+  const forgotten = savedMetadata?.forgotten_observation_hashes;
   const excluded = new Set(replace && Array.isArray(forgotten) ? forgotten : []);
   const freshObservations = appendObservations(db, id, observations, {
     dedupe: true,

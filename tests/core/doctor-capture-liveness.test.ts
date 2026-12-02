@@ -863,8 +863,7 @@ describe('doctor: capture-liveness on a real database', () => {
   }
 
   it('a plugin install under Codex, with no Claude Code on the machine, is never told to run install-hooks (#528)', async () => {
-    // The shape that reached a person: memesh runs from Codex's plugin cache, so the wiring row passes
-    // through the plugin path (no code), and the rows after it used to take the Claude Code advice.
+    // Trust is unknown, but the existing heartbeats still warrant a warning about missing outcomes.
     for (const codexCommand of [true, false]) {
       const codexHome = codexOnlyMachine(codexCommand);
       const pluginRoot = path.join(codexHome, 'plugins', 'cache', 'pcircle-memesh', 'memesh', '4.13.0');
@@ -874,7 +873,7 @@ describe('doctor: capture-liveness on a real database', () => {
       seed({ stamped: [['session-summary', 100], ['post-commit', 100]], sinceHours: 720, commitsHoursAgo: [] });
       const result = await runWith(() => openDatabase(dbPath) as never, () => closeDatabase(), 'plugin-marketplace', pluginRoot);
       const wiring = result.checks.find((c) => c.id === 'hook-wiring')!;
-      expect(wiring.summary, 'fixture: this is not the Codex plugin-runtime shape').toContain('Codex CLI plugin runtime');
+      expect(wiring).toMatchObject({ label: 'Codex CLI hook trust', informational: true });
       const rows = ['hook-activity', 'capture-liveness'].map((id) => result.checks.find((c) => c.id === id)!);
       for (const row of rows) {
         expect(row.status, `${row.id}: the fixture did not make the row warn`).not.toBe('pass');

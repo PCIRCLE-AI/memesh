@@ -20,6 +20,24 @@ export default tseslint.config(
       '**/*.min.js',  // Minified third-party libraries
     ],
   },
+  {
+    // Entry modules must use src/core/is-main-module.ts. Comparing argv[1]
+    // with import.meta.url directly loses a symlinked invocation and exits 0.
+    files: ['src/**/*.ts', 'scripts/**/*.mjs', 'benchmarks/**/*.mjs'],
+    ignores: ['src/core/is-main-module.ts', 'scripts/lib/verify-core.mjs', 'scripts/check-plugin-hook-artifact.mjs', 'scripts/shrinkwrap.mjs', 'scripts/hooks/**'],
+    rules: {
+      'no-restricted-syntax': ['error', {
+        selector: "MemberExpression[computed=true][object.type='MemberExpression'][object.computed=false][object.object.name='process'][object.property.name='argv'][property.value=1]",
+        message: 'Use isMainModule() or executedEntryPath(); raw process.argv[1] is not symlink-safe.',
+      }, {
+        selector: "CallExpression[callee.type='MemberExpression'][callee.property.name='at'][callee.object.type='MemberExpression'][callee.object.computed=false][callee.object.object.name='process'][callee.object.property.name='argv'][arguments.0.value=1]",
+        message: 'Use isMainModule() or executedEntryPath(); raw process.argv.at(1) is not symlink-safe.',
+      }, {
+        selector: "VariableDeclarator[init.type='MemberExpression'][init.computed=false][init.object.name='process'][init.property.name='argv'][id.type='ArrayPattern']",
+        message: 'Use isMainModule() or executedEntryPath(); destructuring process.argv bypasses the symlink-safe entry guard.',
+      }],
+    },
+  },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

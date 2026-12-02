@@ -72,7 +72,7 @@ export function assembleBriefing(project, _recipient, projectIds, continuationSc
     const now = Date.now();
     const { candidates: indexCandidates, truncated } = readIndexCandidates(db, projectName, ids);
     const index = buildBriefingIndex(indexCandidates, projectName, now, { truncated });
-    const indexLines = buildRecentIndex(db, projectName, now, ids).lines;
+    const indexLines = buildRecentIndex(db, projectName, now, ids, lines).lines;
     const block = withRepo.length > 0 && indexLines.length > 0
         ? [...withRepo, '', ...indexLines]
         : [...withRepo, ...indexLines];

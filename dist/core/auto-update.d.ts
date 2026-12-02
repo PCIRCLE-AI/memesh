@@ -36,6 +36,7 @@ export declare const AUTO_UPDATE_REASONS: {
     readonly channelUnsupported: "no update: this install channel cannot update itself (source checkout, project-local or unknown)";
     readonly registryUnreachable: "no update: the npm registry did not answer";
     readonly upToDate: "already on the newest version for this channel";
+    readonly aheadOfLatest: "installed version is ahead of npm latest";
     readonly bumpNotPermitted: "no update: the policy does not permit this kind of version bump";
     readonly sourceNotVerified: "not installed: the package source could not be verified";
     readonly tarballMismatch: "not installed: the downloaded package does not match the verified one";

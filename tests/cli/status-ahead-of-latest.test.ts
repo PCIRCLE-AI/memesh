@@ -111,4 +111,12 @@ describe('memesh status: an install newer than npm latest', () => {
     expect(r.stdout).toContain('Update available: 99.0.0');
     expect(r.stdout).toContain('Update path:');
   });
+
+  it('#414 reports a malformed cached latest version as incomparable', () => {
+    const r = status('latest');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('Update check: unavailable');
+    expect(r.stdout).toContain('Last update check failed: registry returned an invalid version');
+    expect(r.stdout).not.toContain('up to date');
+  });
 });

@@ -27,7 +27,6 @@
 // Covered by tests/audit/hook-outcome-gate.test.ts, which feeds an uncovered
 // exit and requires exit 1 (the red light), then feeds the real hooks.
 import fs from 'node:fs';
-import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isMain } from '../lib/verify-core.mjs';
@@ -235,23 +234,14 @@ export function findLiteralSkipReasons(source) {
   return out;
 }
 
-// These conditional records account for the empty batch after the nested
-// archived exit. Require each path explicitly; an unrelated earlier record
+// These conditional records account for the empty batch before the database closes. Require each path explicitly; an unrelated earlier record
 // must not make a missing record pass the lexical exit check.
 export function validatePostCommitEmptyBatch(source) {
   return /if \(resolved\.pending === 0\) record\('skipped', SKIP_REASONS\.commitsAlreadyProcessed\);/.test(source)
     && /if \(remaining > 0\) record\('skipped', SKIP_REASONS\.commitsLeftForNextRun, undefined, remaining\);/.test(source)
-    && /if \(captured\.length === 0 && archivedCount > 0\) \{\s*record\('skipped', SKIP_REASONS\.captureTargetArchived, `commit-\$\{commitHash\}`\);\s*return exit0\(\);\s*\}\s*if \(captured\.length === 0\) return exit0\(\);/.test(source)
+    && /if \(captured\.length === 0 && archivedCount > 0\) \{\s*record\('skipped', SKIP_REASONS\.captureTargetArchived, `commit-\$\{commitHash\}`\);\s*\} else if \(captured\.length > 0\) \{\s*recordHookRun\(db, 'post-commit'\);/.test(source)
     && /catch \(err\) \{\s*record\('error', hookErrorReason\(err\)\);/.test(source)
     && /if \(count === 3\) \{\s*remaining--;\s*record\('skipped', SKIP_REASONS\.commitsNotStoredWriteFailed, undefined, 1\);/.test(source);
-}
-
-// Reviewed exception for the empty-batch exit after the nested archived exit.
-// Any source change revokes the exception and requires a fresh review.
-export function isReviewedPostCommitExit(source, line) {
-  return createHash('sha256').update(source).digest('hex') === '44fcd68ccf5512cbf90668d591997eb617c2f9e9dd18dce3d764a3e1b967cde1'
-    && source.split('\n')[line - 1]?.trim() === 'if (captured.length === 0) return exit0();'
-    && validatePostCommitEmptyBatch(source);
 }
 
 const STDOUT_WRITE_RE = /(?<![\w$])(?:console\.log|process\.stdout\.write)\s*\(/g;
@@ -408,9 +398,7 @@ export function main() {
       // not thrown out of main() where it looks like a crashed gate.
       const source = fs.readFileSync(path.join(REPO, 'scripts', 'hooks', `${hook}.js`), 'utf8');
       const uncovered = findUncoveredExits(source);
-      for (const line of uncovered) {
-        if (hook !== 'post-commit' || !isReviewedPostCommitExit(source, line)) violations.push(`${rel}:${line}`);
-      }
+      for (const line of uncovered) violations.push(rel + ':' + line);
       if (hook === 'post-commit' && !validatePostCommitEmptyBatch(source)) {
         violations.push(`${rel}: empty batch outcome paths are missing or changed`);
       }

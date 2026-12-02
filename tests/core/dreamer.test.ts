@@ -41,9 +41,39 @@ describe('dreamer', () => {
     return ids;
   }
 
+  it('#543 clusters SQLite UTC timestamps on the same week regardless of host timezone', async () => {
+    const { executeWorkPackage } = await import('../../src/core/dreamer.js');
+    const ids = seedCommits(5);
+    const monday = new Date();
+    monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
+    const day = monday.toISOString().slice(0, 10);
+    db.prepare('UPDATE entities SET created_at = ?').run(`${day} 12:00:00`);
+    db.prepare('UPDATE entities SET created_at = ? WHERE id = ?').run(`${day} 00:10:00`, ids[0]);
+    const timezone = process.env.TZ;
+    try {
+      for (const tz of ['UTC', 'Asia/Taipei']) {
+        process.env.TZ = tz;
+        const result = executeWorkPackage(db, { action: 'prepare', kind: 'digest', project: 'memesh' });
+        expect(result, tz).toMatchObject({ status: 'available', package: { ref: { source_ids: ids } } });
+      }
+    } finally {
+      if (timezone === undefined) delete process.env.TZ;
+      else process.env.TZ = timezone;
+    }
+  });
+
   it('listProposals returns empty when no proposals exist', async () => {
     const { listProposals } = await import('../../src/core/dreamer.js');
     expect(listProposals(db, 'pending')).toEqual([]);
+  });
+
+  it('lists every stored status through the shared all filter', async () => {
+    const { listProposals } = await import('../../src/core/dreamer.js');
+    for (const status of ['pending', 'applied', 'rejected']) {
+      db.prepare('INSERT INTO dream_proposals (project, cluster_key, source_ids, proposed_digest, prompt_version, status) VALUES (?, ?, ?, ?, ?, ?)')
+        .run('memesh', status, '[]', JSON.stringify({ name: status, type: 'digest', observations: [], tags: [] }), 'v1', status);
+    }
+    expect(listProposals(db, 'all').map((row: { status: string }) => row.status).sort()).toEqual(['applied', 'pending', 'rejected']);
   });
 
   it('apply: a digest whose name collides never merges into the memory already there', async () => {

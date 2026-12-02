@@ -304,24 +304,26 @@ function searchAndScore(args) {
     const entities = summarizeReplacedHistory(searched.entities).map(shownEntity);
     return {
         entities,
-        relevanceMap: args.query ? buildRelevanceMap(entities) : new Map(),
+        relevanceMap: searched.matchStrategy === 'recent' ? new Map() : buildRelevanceMap(entities),
         fallback: searched.fallback,
+        matchStrategy: searched.matchStrategy,
     };
 }
 export async function recallEnhanced(args) {
-    const { entities, relevanceMap, fallback } = searchAndScore(args);
-    if (args.query) {
+    const { entities, relevanceMap, fallback, matchStrategy } = searchAndScore(args);
+    if (matchStrategy !== 'recent') {
         for (const entity of entities) {
             entity.match = { source: 'keyword', relevance: relevanceMap.get(entity.name) ?? 0 };
         }
     }
     const limit = args.limit ?? 20;
     const ranked = exactMatchesFirst(rankEntities(entities, relevanceMap), args.query).slice(0, limit);
+    const facts = { match_strategy: matchStrategy, truncated: ranked.length === limit };
     return {
         entities: ranked,
         retrieval: fallback
-            ? { mode: 'scan', degraded: true, reason: fallback, truncated: ranked.length === limit }
-            : { mode: 'fts', degraded: false, truncated: ranked.length === limit },
+            ? { mode: 'scan', degraded: true, reason: fallback, ...facts }
+            : { mode: 'fts', degraded: false, ...facts },
     };
 }
 export async function recallWithConflicts(args) {

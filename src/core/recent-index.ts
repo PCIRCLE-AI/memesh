@@ -193,8 +193,13 @@ function heading(project: string | null): string {
 }
 
 /** The session-start index for `project` as of `asOf` (now, unless replaying); `scope` is the session's folder or the ids its checkout is filed under, when known. */
-export function buildRecentIndex(db: MemeshDatabase, project: string | null, asOf: number = Date.now(), scope: string | readonly string[] | null = null): RecentIndex {
+export function buildRecentIndex(db: MemeshDatabase, project: string | null, asOf: number = Date.now(), scope: string | readonly string[] | null = null, rankedLines: readonly string[] = []): RecentIndex {
   const pool = readRecentPool(db, projectAliases(project, scope), asOf);
-  const body = pool.map(recentLine);
-  return { poolIds: pool.map((r) => r.id), shown: pool, lines: pool.length === 0 ? [] : [heading(project), ...body] };
+  const rankedIds = new Set(rankedLines.flatMap(line => {
+    const match = /^- .* \[mem:(\d+)\]$/u.exec(line);
+    return match ? [Number(match[1])] : [];
+  }));
+  const shown = pool.filter(row => !rankedIds.has(row.id));
+  const body = shown.map(recentLine);
+  return { poolIds: pool.map((r) => r.id), shown, lines: shown.length === 0 ? [] : [heading(project), ...body] };
 }

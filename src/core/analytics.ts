@@ -20,7 +20,7 @@ export interface HealthFactor {
 
 // Knowledge types shown in the age matrix and radar (excludes high-noise session dumps)
 export const NOISE_TYPES = new Set([
-  'session_keypoint', 'commit', 'weekly-summary', 'session-insight',
+  'session_keypoint', 'commit', 'weekly-summary', 'weekly_summary', 'session-insight',
   'session-summary', 'session_identity', 'session-identity',
 ]);
 

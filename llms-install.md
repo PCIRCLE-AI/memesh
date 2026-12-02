@@ -119,10 +119,11 @@ codex plugin add memesh@pcircle-memesh
 ```
 
 The plugin manifest starts its bundled `dist/mcp/server.js` directly from the
-plugin cache. Restart Codex and allow MeMesh's hooks to run. SessionStart brings
-in your briefing and registers eligible CLI conversations for messaging.
+plugin cache. Restart Codex in your workspace and open `/hooks`. Review the
+MeMesh hooks and trust the ones you want Codex to run. SessionStart brings in
+your briefing and registers eligible CLI conversations for messaging.
 
-**Verify**:
+**Verify the MCP server**:
 
 ```
 codex mcp list

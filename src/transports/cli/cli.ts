@@ -5,6 +5,7 @@ import { createHash } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { executedEntryPath, isMainModule } from '../../core/is-main-module.js';
 import {
   openDatabase, closeDatabase, getDatabase, reindexFts, explainReadOnlyRefusal, failureMessage,
 } from '../../db.js';
@@ -28,7 +29,7 @@ import { RememberSchema, RecallSchema } from '../schemas.js';
 import { ingestNoteDirectory, summarizeNoteIngest } from '../../core/note-ingest.js';
 import { assembleBriefing, readBriefingIndex } from '../../core/briefing.js';
 import { BRIEFING_LEVELS, resolveBriefingLevel } from '../../core/briefing-level.js';
-import { DECISION_TYPES, buildReferenceContext, projectLabel } from '../../core/work-topology.js';
+import { DECISION_TYPES, projectLabel, sanitizeReferenceLine } from '../../core/work-topology.js';
 import { captureChatTurn } from '../../core/chat-turn.js';
 import {
   DELEGATION_VERDICTS, DelegationInputError, ENVELOPE_MAX_BYTES, recordDelegation, setDelegationVerdict,
@@ -490,7 +491,7 @@ program
         // The same limits MCP and HTTP callers get from RememberSchema
         // (length, observation count, blank text) — the CLI calls remember()
         // directly, so it checks here rather than disagreeing with them.
-        const check = RememberSchema.safeParse({ note, ...(opts.type ? { type: opts.type } : {}), ...(opts.why !== undefined ? { why: opts.why } : {}), ...(opts.tags?.length ? { tags: opts.tags } : {}) });
+        const check = RememberSchema.safeParse({ note, ...(opts.type !== undefined ? { type: opts.type } : {}), ...(opts.why !== undefined ? { why: opts.why } : {}), ...(opts.tags?.length ? { tags: opts.tags } : {}) });
         if (!check.success) {
           console.error(`Error: ${check.error.issues.map((i) => i.message).join('; ')}`);
           process.exit(1);
@@ -1235,8 +1236,8 @@ program
 program
   .command('learn')
   .description('Record a lesson from a mistake or discovery')
-  .requiredOption('--error <text>', 'What went wrong')
-  .requiredOption('--fix <text>', 'What fixed it')
+  .requiredOption('--error <text>', 'What went wrong (required)')
+  .requiredOption('--fix <text>', 'What fixed it (required)')
   .option('--root-cause <text>', 'Why it happened')
   .option('--prevention <text>', 'How to prevent it next time')
   .option('--severity <level>', 'Severity: critical|major|minor', 'minor')
@@ -1402,7 +1403,7 @@ program
           console.log(JSON.stringify({ project, ...index }));
           return;
         }
-        console.log(buildReferenceContext(index.lines));
+        console.log(index.lines.map(sanitizeReferenceLine).join('\n'));
         return;
       }
       const result = assembleBriefing(projectFlag, opts.recipient);
@@ -1463,7 +1464,8 @@ program
   .action(async (file, opts) => {
     await withDatabase(async () => {
       const { resolveFileCommits, explainCommits } = await import('../../core/why.js');
-      const cwd = process.cwd();
+      const target = path.resolve(file);
+      const cwd = path.dirname(target);
       // Both flags reach code that cannot defend itself against NaN, and each
       // failed differently and badly. `--limit abc` put NaN in a SQL LIMIT
       // and crashed with a raw `ERR_SQLITE_ERROR` stack trace carrying the
@@ -1478,7 +1480,7 @@ program
       // same two failures and this was the only command that had noticed.
       const limit = opts.limit as number;
       const line = opts.line as number | undefined;
-      const resolved = resolveFileCommits(cwd, file, { line, limit });
+      const resolved = resolveFileCommits(cwd, path.basename(target), { line, limit });
       const result = explainCommits(getDatabase(), {
         file,
         commits: resolved.commits,
@@ -2691,12 +2693,13 @@ dreamCmd
   // Accepting a proposal writes status 'applied' (see dreamer.ts), so
   // 'accepted' was never a value any row could hold — `--status accepted`
   // silently returned nothing while the help text advertised it.
-  .option('--status <s>', 'Filter by status: pending | applied | rejected', 'pending')
+  .option('--status <s>', 'Filter by status: pending | applied | rejected | all', 'pending')
   .option('--json', 'Output JSON')
   .action(async (opts) => {
     await withDatabase(async () => {
       const { listProposals } = await import('../../core/dreamer.js');
       const { getDatabase } = await import('../../db.js');
+      requireOneOf(opts.status, ['pending', 'applied', 'rejected', 'all'], '--status');
       const proposals = listProposals(getDatabase(), opts.status);
       if (opts.json) { console.log(JSON.stringify(proposals, null, 2)); return; }
       if (proposals.length === 0) {
@@ -3091,12 +3094,12 @@ program
   });
 program.command('reindex')
   .description('Rebuild the full-text keyword index')
-  .requiredOption('--fts', 'Rebuild the full-text keyword index')
+  .option('--fts', 'Accepted for compatibility; reindex always rebuilds the full-text keyword index')
   .option('--json', 'Output as JSON')
   .action(async (opts) => {
     await withDatabase(() => {
       const result = reindexFts();
-      console.log(opts.json ? JSON.stringify(result) : `Keyword index rebuilt (${result.entities} entities).`);
+      console.log(opts.json ? JSON.stringify(result) : `Keyword index rebuilt (${result.entities} active entities).`);
     });
   });
 
@@ -3172,7 +3175,7 @@ function cliNetworkContext() {
 }
 
 function bootstrapHermesNetworkBridge(): void {
-  const cliEntry = process.argv[1] ?? fileURLToPath(import.meta.url);
+  const cliEntry = executedEntryPath(import.meta.url);
   // This is deliberately detached from the action: an unavailable bridge must
   // never make a local message action or memory prefetch unavailable.
   void bootstrapNetworkBridge(cliNetworkContext(), cliEntry).catch(error => {
@@ -3554,20 +3557,11 @@ export async function runCli(argv: readonly string[] = process.argv): Promise<vo
   await program.parseAsync([...argv]);
 }
 
-const cliEntryPath = process.argv[1];
-if (cliEntryPath && isExecutedModule(cliEntryPath, import.meta.url)) {
+if (isMainModule(import.meta.url)) {
   try {
     await runCli();
   } catch (error) {
     console.error(`Error: ${cliErrorText(error)}`);
     process.exitCode = 1;
-  }
-}
-
-function isExecutedModule(entryPath: string, moduleUrl: string): boolean {
-  try {
-    return fs.realpathSync(entryPath) === fs.realpathSync(fileURLToPath(moduleUrl));
-  } catch {
-    return false;
   }
 }

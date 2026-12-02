@@ -74,6 +74,7 @@ describe('Feature: resolveFileCommits (the git half — CLI only)', () => {
   it('Scenario: not a git repository -> typed abstention, no throw', () => {
     const plainDir = path.join(tmpDir, 'plain');
     fs.mkdirSync(plainDir);
+    fs.writeFileSync(path.join(plainDir, 'anything.ts'), 'content');
     const r = resolveFileCommits(plainDir, 'anything.ts');
     expect(r).toEqual({ commits: [], abstention: 'not_a_git_repo' });
   });

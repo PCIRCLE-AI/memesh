@@ -117,7 +117,10 @@ const MAX_QUERY_TERMS = 32;
 export interface SearchResult {
   entities: Entity[];
   fallback: 'index_out_of_date' | null;
+  matchStrategy: TermMatchStrategy | 'recent' | 'no_searchable_terms' | 'index_query_error';
 }
+
+type TermMatchStrategy = 'any_term' | 'all_terms' | 'fallback_any_term';
 
 /**
  * Turn a user query into an FTS5 MATCH expression, or null when there is
@@ -162,26 +165,6 @@ function buildMatchExpression(db: MemeshDatabase, query: string): string | null 
   const terms = tokenizeQuery(query);
   if (terms.length === 0) return null;
   return renderMatchExpression(dropUbiquitousTerms(db, terms).slice(0, MAX_QUERY_TERMS));
-}
-
-/**
- * Prefer a precise all-terms match for multi-word recall, then fall back to
- * the historical OR expression only when the precise query has no hits. A
- * single frequent token must not outrank an otherwise empty project search;
- * the fallback preserves recall when the user's wording is split across
- * several memories or uses natural-language filler.
- */
-function buildRecallMatchExpressions(db: MemeshDatabase, query: string): { strict: string; broad: string } | null {
-  const broad = buildMatchExpression(db, query);
-  if (!broad) return null;
-  // Keep short two-word lookups on the historical OR path. They are commonly
-  // a pair of related labels ("deployment window"), and callers rely on a
-  // small corpus returning either label. The precision guard targets the
-  // longer natural-language queries where one ambient token creates noise.
-  if (tokenizeQuery(query).length < 3) {
-    return { strict: broad, broad };
-  }
-  return { strict: broad.replaceAll(' OR ', ' '), broad };
 }
 
 /**
@@ -1098,27 +1081,23 @@ export class KnowledgeGraph {
     if (!query || query.trim() === '') {
       // Listing recent memories reads the tables, not the keyword index.
       if (opts?.tag) {
-        return { entities: this.listRecentByTag(opts.tag, limit, opts?.includeArchived, opts?.namespace, countAsAccess, relations), fallback: null };
+        return { entities: this.listRecentByTag(opts.tag, limit, opts?.includeArchived, opts?.namespace, countAsAccess, relations), fallback: null, matchStrategy: 'recent' };
       }
       if (opts?.projectScope !== undefined) {
-        return { entities: this.listRecentInScope(opts.projectScope, limit, opts?.includeArchived, opts?.namespace, countAsAccess, relations), fallback: null };
+        return { entities: this.listRecentInScope(opts.projectScope, limit, opts?.includeArchived, opts?.namespace, countAsAccess, relations), fallback: null, matchStrategy: 'recent' };
       }
-      return { entities: this.listRecent(limit, opts?.includeArchived, opts?.namespace, countAsAccess, 0, relations), fallback: null };
+      return { entities: this.listRecent(limit, opts?.includeArchived, opts?.namespace, countAsAccess, 0, relations), fallback: null, matchStrategy: 'recent' };
     }
 
-    // Start with FTS5's implicit AND so a frequent token cannot make an
-    // unrelated memory look relevant. If that precise pass has no hits,
-    // retry with the historical OR expression so natural-language questions
-    // whose words are scattered through a memory still work.
-    const matchExpressions = buildRecallMatchExpressions(this.db, query);
-    if (matchExpressions === null) {
+    const matchExpression = buildMatchExpression(this.db, query);
+    if (matchExpression === null) {
       // Nothing searchable in a query that was not itself empty — "???",
       // "@#$%", a lone emoji. Returning recent memories here answers a
       // question nobody asked and dresses it as a search result: the caller
       // cannot tell "here is what matched" from "I found no terms, have these
       // instead". The genuinely empty query is handled above and still lists
       // recent, which is its documented behaviour.
-      return { entities: [], fallback: null };
+      return { entities: [], fallback: null, matchStrategy: 'no_searchable_terms' };
     }
 
     // Contentless FTS5: columns return null, so join via rowid → entities.id
@@ -1155,7 +1134,7 @@ export class KnowledgeGraph {
     const exactQuery = foldForExactMatch(query);
     registerFoldFunction(this.db);
     let ftsRows: Array<{ id: number }>;
-    let strictSelected = false;
+    let matchStrategy: TermMatchStrategy = 'any_term';
     // An index built by an older segmentation holds tokens today's query
     // terms cannot match, so it would answer "nothing" for memories that are
     // stored (#571: a read-only file, where the rebuild cannot run; #568: the
@@ -1189,18 +1168,13 @@ export class KnowledgeGraph {
     if (fallback) {
       const scanned = this.scanActiveRows(query, tagFilter, namespaceFilter, [...scopeParams, exactQuery, exactQuery, limit]);
       ftsRows = scanned.rows;
-      strictSelected = scanned.strictSelected;
+      matchStrategy = scanned.matchStrategy;
     } else {
       try {
-        ftsRows = findFtsRows(matchExpressions.strict);
-        if (ftsRows.length === 0 && matchExpressions.strict !== matchExpressions.broad) {
-          ftsRows = findFtsRows(matchExpressions.broad);
-        } else if (ftsRows.length > 0 && matchExpressions.strict !== matchExpressions.broad) {
-          strictSelected = true;
-        }
+        ftsRows = findFtsRows(matchExpression);
       } catch (err) {
         // FTS5 syntax error from user query — return empty results
-        if (err instanceof Error && err.message?.includes('fts5')) return { entities: [], fallback: null };
+        if (err instanceof Error && err.message?.includes('fts5')) return { entities: [], fallback: null, matchStrategy: 'index_query_error' };
         throw err;
       }
     }
@@ -1250,7 +1224,7 @@ export class KnowledgeGraph {
             `OR ${SQL_SCAN_FOLD}(COALESCE(e.title, '')) LIKE ? ESCAPE '\\' ` +
             `OR ${SQL_SCAN_FOLD}(o.content) LIKE ? ESCAPE '\\')`
         )
-        .join(strictSelected ? ' AND ' : ' OR ');
+        .join(matchStrategy === 'all_terms' ? ' AND ' : ' OR ');
       const archivedParams: (string | number)[] = likeTerms.flatMap((t) => [t, t, t]);
       if (opts?.tag) archivedParams.push(opts.tag);
       else if (scoped) archivedParams.push(...scoped.params);
@@ -1284,7 +1258,7 @@ export class KnowledgeGraph {
     // place that can tell whether an injected memory was USED — see
     // storage/conflicts.ts::trackAccess.
     if (countAsAccess) this.trackAccess(results.map((e) => e.id));
-    return { entities: results, fallback };
+    return { entities: results, fallback, matchStrategy };
   }
 
   /**
@@ -1295,7 +1269,8 @@ export class KnowledgeGraph {
    * terms in the keyword index, which here holds an older build's tokens. A
    * query of three or more terms needs every term somewhere in the memory
    * first — each term may sit in a different observation — and only when no
-   * memory has them all does it take any term, as the index search does.
+   * memory has them all does it take any term. This limits noise where BM25
+   * is unavailable.
    * Same filters and the same result window, chosen newest first since there
    * is no index rank (recall then ranks them as it ranks index hits).
    * `filterParams` ends with the folded query twice (exact matches first,
@@ -1306,7 +1281,7 @@ export class KnowledgeGraph {
     tagFilter: string,
     namespaceFilter: string,
     filterParams: (string | number)[],
-  ): { rows: Array<{ id: number }>; strictSelected: boolean } {
+  ): { rows: Array<{ id: number }>; matchStrategy: TermMatchStrategy } {
     const allTerms = tokenizeQuery(query);
     const terms = allTerms.slice(0, MAX_QUERY_TERMS).map(term => likeTerm(foldScanText(term)));
     registerScanFold(this.db);
@@ -1326,12 +1301,12 @@ export class KnowledgeGraph {
            LIMIT ?`
         )
         .all(...terms.flatMap((t) => [t, t, t]), ...filterParams) as Array<{ id: number }>;
-    // Same split as buildRecallMatchExpressions: under three terms the search is any-term.
     if (allTerms.length >= 3) {
       const strict = run(' AND ');
-      if (strict.length > 0) return { rows: strict, strictSelected: true };
+      if (strict.length > 0) return { rows: strict, matchStrategy: 'all_terms' };
+      return { rows: run(' OR '), matchStrategy: 'fallback_any_term' };
     }
-    return { rows: run(' OR '), strictSelected: false };
+    return { rows: run(' OR '), matchStrategy: 'any_term' };
   }
 
   /**

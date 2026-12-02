@@ -43,6 +43,7 @@ import {
   readUpdateCheckCacheState,
   resolveUpdateNotice,
   shouldRefreshUpdateCache,
+  pruneExpiredRefreshMarkers,
   claimJustUpgradedMarker,
   isStrictlyOlder,
   isUpdateCheckEnabled,
@@ -616,6 +617,7 @@ function spawnFreshUpdateCheck(installedVersion) {
       ? installedVersion
       : 'unknown';
     const markerPath = join(dir, `last-fresh-refresh.${versionTag}.lock`);
+    pruneExpiredRefreshMarkers(dir, versionTag, Date.now());
     // Single-owner claim: O_EXCL atomic create. A temp+rename+readback
     // pattern is racy — both peers' renames are destructive, so each could
     // read its own token back and both would spawn a refresh. O_EXCL is the
@@ -1456,7 +1458,7 @@ process.stdin.on('end', async () => {
       const indexEntities = [];
       // Shown at every level, `minimal` included.
       try {
-        const index = buildRecentIndex(db, projectName, Date.now(), cwdIsDirectory ? projectIds : null);
+        const index = buildRecentIndex(db, projectName, Date.now(), cwdIsDirectory ? projectIds : null, memoryLines);
         indexLines = index.lines;
         indexEntities.push(...index.shown);
       } catch (err) {

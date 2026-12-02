@@ -97,12 +97,7 @@ describe('Feature: recall relevance', () => {
     it('ranks the memory that matches more query terms first', () => {
       const results = kg.search('degree graduated college');
       const names = results.map((e) => e.name);
-      // The precise all-terms pass finds the answer and keeps a one-token
-      // ambient match out of the result set. The broad OR fallback is only
-      // used when the precise pass has no hits.
-      expect(names).toContain('grad-record');
-      expect(names).not.toContain('college-trip');
-      expect(names).not.toContain('pasta-recipe');
+      expect(names).toEqual(['grad-record', 'college-trip']);
     });
 
     it('does not let one frequent token outrank a precise multi-word query', () => {
@@ -114,8 +109,7 @@ describe('Feature: recall relevance', () => {
       });
 
       const names = kg.search('heat sink thermal simulation').map((e) => e.name);
-      expect(names[0]).toBe('thermal-simulation');
-      expect(names).not.toContain('security-sink');
+      expect(names).toEqual(['thermal-simulation', 'security-sink']);
     });
 
     it('still returns nothing when no query term appears anywhere', () => {
@@ -354,7 +348,7 @@ describe('Feature: recall relevance', () => {
       expect(kg.search(q, { includeArchived: true }).map((e) => e.name)).toContain('archived-grad');
     });
 
-    it('keeps archived supplement on the same strict matching mode as active results', () => {
+    it('uses the same any-term matching for active and archived results', () => {
       for (let i = 0; i < 30; i++) {
         kg.createEntity(`recall-filler-${i}`, 'note', { observations: [`filler memory ${i}`] });
       }
@@ -368,7 +362,7 @@ describe('Feature: recall relevance', () => {
 
       const names = kg.search('heat sink thermal simulation', { includeArchived: true }).map((e) => e.name);
       expect(names).toContain('active-thermal');
-      expect(names).not.toContain('archived-security');
+      expect(names).toContain('archived-security');
     });
 
     it('cannot let a LIKE wildcard widen an archived match', () => {

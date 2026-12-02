@@ -114,7 +114,7 @@ const rememberShape = {
   why: observationField.optional(),
   note: z.string().max(NOTE_MAX_CHARS).optional(),
   replace: z.boolean().optional(),
-  tags: z.array(z.string().max(255)).max(50).optional(),
+  tags: z.array(z.string().max(255).refine(tag => tag.trim().length > 0, 'A tag cannot be blank.')).max(50).optional(),
   relations: z
     .array(z.object({ to: z.string().min(1).max(255), type: z.string().min(1).max(100) }).strict())
     .max(50)

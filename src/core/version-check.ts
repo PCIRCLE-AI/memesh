@@ -680,6 +680,8 @@ export function formatUpdateCheckStatus(update: UpdateCheck | null): string[] {
     // (The branches above already left out what the test repeats: `memesh
     // status` reads the same test to decide about its `Update path:` line.)
     lines.push(`Update check: running pre-release version (${update.currentVersion}), npm latest is ${update.latestVersion} (${formatFreshness(update)})`);
+  } else if (update.latestVersion && !parseSemVer(update.latestVersion)) {
+    lines.push(`Update check: could not compare (latest reported as ${JSON.stringify(update.latestVersion)})`);
   } else if (update.latestVersion) {
     lines.push(`Update check: up to date (${formatFreshness(update)}; latest ${update.latestVersion})`);
   } else {

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { getProjectName, holdsSecret, redactSecretList, redactSecrets } from './paths.js';
 import { readTranscriptSnapshot, scanTranscripts, transcriptMatchesProject } from './transcript-source.js';
 import { parseVisibleConversation } from './transcript-extractor.js';
+import { parseSqliteUtcMs } from './time-utils.js';
 import { validateGuardSpec } from './guards.js';
 import { dropEntityFromIndexes } from '../storage/entity-index.js';
 import { isReservedTag } from './work-topology.js';
@@ -76,7 +77,11 @@ function digestCandidates(db, project) {
 function groupByIsoWeek(entities) {
     const out = new Map();
     for (const e of entities) {
-        const week = isoWeekKey(new Date(e.created_at));
+        const timestamp = parseSqliteUtcMs(e.created_at) ??
+            (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(e.created_at) ? Date.parse(e.created_at) : NaN);
+        if (!Number.isFinite(timestamp))
+            continue;
+        const week = isoWeekKey(new Date(timestamp));
         if (!out.has(week))
             out.set(week, []);
         out.get(week).push(e);
@@ -629,7 +634,7 @@ function legacyProposalCols(db) {
     return `${sk}, ${k}`;
 }
 export function listProposals(db, status = 'pending') {
-    const rows = db.prepare(`SELECT id, project, cluster_key, source_ids, proposed_digest, status, created_at, ${legacyProposalCols(db)} FROM dream_proposals WHERE status = ? ORDER BY created_at DESC`).all(status);
+    const rows = db.prepare(`SELECT id, project, cluster_key, source_ids, proposed_digest, status, created_at, ${legacyProposalCols(db)} FROM dream_proposals ${status === 'all' ? '' : 'WHERE status = ?'} ORDER BY created_at DESC`).all(...(status === 'all' ? [] : [status]));
     return rows.map(r => {
         if (r.kind === 'relation') {
             let name = '(corrupt relation proposal)';

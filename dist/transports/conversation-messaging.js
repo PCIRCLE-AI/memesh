@@ -70,7 +70,10 @@ export async function executeConversationMessageAction(input, context) {
                     const wake = await wakeConversationMessage(result.message, store.wakeTarget(result.message.id), store.machine);
                     if (wake.pushed)
                         store.recordPush(context.session, result.message.id, wake.route);
-                    return { ...receipt, state: wake.pushed ? 'pushed' : 'queued', wake };
+                    return { ...receipt, state: wake.pushed ? 'pushed' : 'queued', wake,
+                        ...(result.message.recipient_host === 'claude-code' ? {
+                            hint: 'Live receipt is unconfirmed. Check status with this message_id for read or replied before following up.',
+                        } : {}) };
                 }
                 catch {
                     return { ...receipt, state: 'queued', wake: { pushed: false, reason: 'unconfirmed' },

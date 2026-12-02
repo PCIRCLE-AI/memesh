@@ -547,6 +547,14 @@ const COMMIT_END = /[\s;&|)`]/;
 /** From just after `git`: skip global options, then is the subcommand `commit`? */
 const COMMIT_SUBCOMMANDS = ['commit', 'merge', 'cherry-pick', 'revert'] as const;
 
+/** An unambiguous operation to compare with the latest HEAD reflog action. */
+export function gitCommitOperation(command: string): typeof COMMIT_SUBCOMMANDS[number] | null {
+  const invocations = [...commitInvocations(command)];
+  if (invocations.length !== 1) return null;
+  const { end } = invocations[0];
+  return COMMIT_SUBCOMMANDS.find((operation) => command.slice(end - operation.length, end) === operation) ?? null;
+}
+
 function commitFollowsGit(s: string, i: number): { commit: boolean; end: number; dirs: string[] | null } {
   let dirs: string[] | null = [];
   for (;;) {

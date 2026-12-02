@@ -480,6 +480,13 @@ describe('assembleBriefing', () => {
   // heading of the briefing used to print all of it — three times in a `minimal`
   // block. The block names the project by its LABEL; the full id stays wherever
   // it identifies data (`project`, the tag, the entity name).
+  // Keep a real index-only row when the headings themselves are under test.
+  function seedIndexOverflow() {
+    for (let i = 0; i < 12; i++) {
+      remember({ name: `index-overflow-${i}`, type: 'note', observations: ['Unfiled index fixture.'] });
+    }
+  }
+
   describe('the block names the project by its label, not by its hashed id', () => {
     const idFor = (dirName: string) => {
       const cwd = path.join(tmpDir, dirName);
@@ -493,6 +500,7 @@ describe('assembleBriefing', () => {
     it('every heading, and `project` keeps the full id', () => {
       atStandard(); // the task state and the index are standard-level content
       const { id, label, hash } = idFor('label-fixture');
+      seedIndexOverflow();
       const tag = [`project:${id}`];
       remember({ name: 'lbl-decision', type: 'decision', why: 'one reader is enough; revisit if a second appears', title: 'Use the label', observations: ['x'], tags: tag });
       remember({ name: 'lbl-lesson', type: 'lesson_learned', title: 'Say less', observations: ['x'], tags: tag });
@@ -569,6 +577,7 @@ describe('assembleBriefing', () => {
       atStandard();
       const { id, label } = weird();
       expect(label).toContain('\n');
+      seedIndexOverflow();
       const tag = [`project:${id}`];
       remember({ name: 'w-decision', type: 'decision', why: 'one reader is enough; revisit if a second appears', title: 'Use the label', observations: ['x'], tags: tag });
       remember({ name: 'w-lesson', type: 'lesson_learned', title: 'Say less', observations: ['x'], tags: tag });
@@ -1014,6 +1023,7 @@ describe('assembleBriefing', () => {
   // the fresh task state and durable-memory index.
   it('with no briefing setting at all, hook, real CLI and MCP tool assemble at minimal — with task state and index — and agree byte for byte', async () => {
     const cwd = path.join(tmpDir, 'proj-default-level');
+    seedIndexOverflow();
     fs.mkdirSync(cwd, { recursive: true });
     const project = getProjectName(cwd);
     remember({
@@ -2002,6 +2012,13 @@ describe('decisions first, one budget — both readers (#434 step 3)', () => {
     // decision, at most three of them, whatever the limit is.
     expect((hook.match(/- \[commit\]/g) ?? [])).toHaveLength(3);
     expect(hook.indexOf('ELIGIBLE-DECISION')).toBeLessThan(hook.indexOf('- [commit]'));
+  });
+
+  it('#409: each reader renders a ranked memory only once in the opening', () => {
+    add('unique-decision', 'decision', 'VISIBLE-ONCE', { obs: [ts(1)] });
+    for (const block of [core('standard'), runHook('standard', 3).context]) {
+      expect(block.match(/VISIBLE-ONCE/g)).toHaveLength(1);
+    }
   });
 
   it('#411: a decision followed by a flood of newer commits keeps its slot at the smallest limit, on both readers', () => {

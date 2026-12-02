@@ -18,7 +18,7 @@ import { removeTempDir } from '../helpers/temp-dir.js';
 
 const server = fileURLToPath(new URL('../../dist/mcp/server.js', import.meta.url));
 
-async function session(runtime: string, extraEnv: Record<string, string>, roots: string[] | 'throws' | null) {
+async function session(runtime: string, extraEnv: Record<string, string>, roots: string[] | 'throws' | 'hangs' | null) {
   const env = {
     HOME: runtime, USERPROFILE: runtime, MEMESH_DIR: runtime,
     MEMESH_DB_PATH: path.join(runtime, 'memory.db'),
@@ -27,16 +27,20 @@ async function session(runtime: string, extraEnv: Record<string, string>, roots:
     ...extraEnv,
   };
   const client = new Client({ name: 'project-context-test', version: '1' }, roots ? { capabilities: { roots: {} } } : undefined);
-  if (roots === 'throws') client.setRequestHandler(ListRootsRequestSchema, async () => { throw new Error('roots unavailable'); });
+  if (roots === 'throws') client.setRequestHandler(ListRootsRequestSchema, async () => { throw new Error('raw client diagnostic'); });
+  else if (roots === 'hangs') client.setRequestHandler(ListRootsRequestSchema, () => new Promise<never>(() => {}));
   else if (roots) client.setRequestHandler(ListRootsRequestSchema, async () => ({ roots: roots.map(r => ({ uri: pathToFileURL(r).href })) }));
   const cwd = fs.realpathSync(fs.mkdtempSync(path.join(runtime, 'server-cwd-')));
-  await client.connect(new StdioClientTransport({ command: process.execPath, args: [server], cwd, env, stderr: 'pipe' }));
+  const transport = new StdioClientTransport({ command: process.execPath, args: [server], cwd, env, stderr: 'pipe' });
+  let diagnostics = '';
+  transport.stderr?.on('data', (chunk) => { diagnostics += String(chunk); });
+  await client.connect(transport);
   const tool = async (name: string, args: Record<string, unknown>) => {
     const r = await client.callTool({ name, arguments: args }, undefined, { timeout: 30000 });
     return { isError: r.isError === true, text: (r.content as Array<{ text?: string }>)[0]?.text ?? '' };
   };
   const call = (args: Record<string, unknown>) => tool('task_state', args);
-  return { client, call, tool };
+  return { client, call, tool, diagnostics: () => diagnostics };
 }
 
 it('task_state without a project follows the launch root, then the workspace root, and is refused when unbound', async () => {
@@ -72,7 +76,18 @@ it('task_state without a project follows the launch root, then the workspace roo
       expect(refused.isError).toBe(true);
       expect(refused.text).toMatch(/^workspace_unavailable: .*did not return them/);
       expect(JSON.parse((await unreadable.call({ project: getProjectName(a) })).text).state.goal).toBe('ship A');
+      expect(unreadable.diagnostics()).toContain('roots/list failed');
+      expect(unreadable.diagnostics()).not.toContain('raw client diagnostic');
+      expect(unreadable.diagnostics().match(/roots\/list failed/g)).toHaveLength(1);
     } finally { await unreadable.client.close(); }
+
+    const timedOut = await session(runtime, { MEMESH_PROJECT_ROOT: a }, 'hangs');
+    try {
+      const refused = await timedOut.call({ goal: 'overwrite A while roots are unavailable' });
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toMatch(/^workspace_unavailable: .*did not return them/);
+      expect(timedOut.diagnostics()).toContain('roots/list timed out');
+    } finally { await timedOut.client.close(); }
 
     const conflicting = await session(runtime, { MEMESH_PROJECT_ROOT: a }, [b]);
     try {

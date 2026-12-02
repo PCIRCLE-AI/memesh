@@ -50,6 +50,8 @@ Messages and their audit events are retained for 14 days when store maintenance 
 
 Both plugins deliver pending messages at SessionStart and UserPromptSubmit. Claude Stop can block with pending envelopes; Codex also emits them after Bash tool calls. Delivery is recorded only after output succeeds. Overflow and pipe failures leave messages queued; already surfaced messages do not hide later ones. These delivery records do not prove that a model read or acted on the body.
 
+`discover` reports whether the registered host process is online. Claude Channel admission requires opt-in for the current Claude Code launch, including a resume. A `pushed` audit event with route `claude-channel` records a write to the MCP transport. Claude Code gives no acknowledgment and can discard the notification if it did not admit the channel. The recipient can still receive pending messages through the hooks or open one by ID with `message read`. Use the recipient's read or reply as confirmation. [Claude Code Channels reference](https://code.claude.com/docs/en/channels-reference#notification-format)
+
 ## Messages between computers
 
 On macOS, cross-computer messaging requires Apple Silicon and an arm64 Node.js build.

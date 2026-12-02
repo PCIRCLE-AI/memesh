@@ -127,6 +127,8 @@ export declare const SKIP_REASONS: {
 export declare const UNRECOGNISED_REASON = "unrecognised reason";
 export declare function renderableSkipReason(reason: string | undefined): string;
 export declare function isGitCommitCommand(command: string): boolean;
+declare const COMMIT_SUBCOMMANDS: readonly ["commit", "merge", "cherry-pick", "revert"];
+export declare function gitCommitOperation(command: string): typeof COMMIT_SUBCOMMANDS[number] | null;
 export declare function gitCommitDirectorySteps(command: string): string[][] | null;
 export declare const NOT_TRIGGERED_SKIP_REASONS: Readonly<Record<string, readonly string[]>>;
 export declare const UNCLASSIFIED_SKIP_HOOKS: readonly ["messages", "pre-edit-recall", "user-prompt-intent", "guard-check", "stop-message-gate", "codex-plan-activity", "codex-busy-message-notice", "prompt-recall"];
@@ -208,4 +210,5 @@ export declare function graceInEffect(state: CaptureGraceState, nowMs: number): 
 export declare function detectHookHost(payload: Record<string, unknown> | null | undefined, env?: Record<string, string | undefined>, options?: {
     pluginRootIsHookRoot?: boolean;
 }): HookHost;
+export {};
 //# sourceMappingURL=capture-liveness.d.ts.map

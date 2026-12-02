@@ -920,6 +920,8 @@ function inspectHooksConfig(
  * fresh-install-needs-wiring case apart from a manually-wired
  * case the user did themselves — so we surface as WARN with a fix.
  */
+const CODEX_HOOK_TRUST_GUIDANCE = 'In the current workspace, open Codex CLI and use /hooks to review the MeMesh hooks and trust those you want to run.';
+
 function inspectHookWiring(
   existsSyncImpl: typeof fs.existsSync,
   readFileSyncImpl: typeof fs.readFileSync,
@@ -948,16 +950,18 @@ function inspectHookWiring(
     // plugin runtime's cache (`~/.claude/plugins/cache/` or Codex's
     // `~/.codex/plugins/cache/`), which only that runtime writes.
     if (installChannel === 'plugin-marketplace') {
-      // Naming the runtime matters here: this row is the answer to "are my
-      // hooks actually connected", and a Codex user told "wired via the
-      // Claude Code plugin runtime" has been handed a sentence about a
-      // product they are not running.
-      const runtime = pluginHost === 'codex' ? 'Codex CLI' : 'Claude Code';
+      if (pluginHost === 'codex') {
+        return createInfo(
+          'hook-wiring',
+          'Codex CLI hook trust',
+          `MeMesh is in the Codex plugin cache. Hook trust for this workspace is unknown. ${CODEX_HOOK_TRUST_GUIDANCE}`,
+        );
+      }
       return createCheck(
         'hook-wiring',
         'Hooks wired into Claude Code',
         'pass',
-        `Wired via the ${runtime} plugin runtime (this is a plugin-marketplace install). The install-hooks marker is not used on this install path.`,
+        'Wired via the Claude Code plugin runtime (this is a plugin-marketplace install). The install-hooks marker is not used on this install path.',
       );
     }
     // A DIFFERENT copy may still be wired: on a plugin-managed machine the
@@ -3833,10 +3837,9 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
   // MCP-only install would carry a permanent unfixable FAIL.
   // never-ran's FAIL claims "capture hooks should be executing" — that needs
   // a capture event (Stop/PostToolUse) confirmed wired, not just
-  // any wiring. A plugin-marketplace pass carries no walk result and wires
-  // every event through hooks.json, so it counts as capture-wired; a
+  // any wiring. A Claude Code marketplace pass counts as capture-wired; a
   // settings-walk pass counts only when the walk saw a capture event.
-  const captureWired = wiring.status === 'pass'
+  const captureWired = !wiring.informational && wiring.status === 'pass'
     && (wiring.params === undefined || wiring.params.captureWired === 1);
   // Reuse this run's lock failure instead of waiting again for each activity row.
   const openForActivity = databaseContention === undefined ? openDatabaseImpl : () => { throw databaseContention; };
@@ -3902,7 +3905,12 @@ export async function runDoctor(options: DoctorOptions): Promise<DoctorResult> {
   // host state, in this one pass: a row added later (or one built before the
   // wiring row existed, like the citation rate) cannot keep a second copy.
   const hostState = hostFixState(hosts);
-  const finalChecks = checks.map((check) => withHostFix(check, hostState));
+  const finalChecks = checks.map((check) => {
+    if (wiring.informational && check.code && NOT_WIRED_CODES.has(check.code)) {
+      return { ...check, fix: CODEX_HOOK_TRUST_GUIDANCE };
+    }
+    return withHostFix(check, hostState);
+  });
 
   return {
     status: summarizeOverallStatus(checks),
