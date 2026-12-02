@@ -105,6 +105,20 @@ describe('memesh recall size caps (#494)', () => {
     expect(entity.truncated.observations).toEqual({ shown: 1, total: 1 });
   });
 
+  it('does not reserve body room for a project tag hidden behind an ordinary tag', () => {
+    const observations = [filler('late-project', 20_000)];
+    const cap = (tags: string[]) => capRecallForAgent({
+      entities: [{ name: 'late-project', type: 'note', observations, tags } as never],
+      conflicts: [],
+      retrieval: { source: 'keyword', truncated: false } as never,
+    }).entities[0];
+    const plain = cap([]);
+    const lateProject = cap(['topic:before-project', 'project:late']);
+
+    expect(lateProject.tags).toEqual([]);
+    expect(lateProject.observations).toEqual(plain.observations);
+  });
+
   // The cap is on JSON bytes: a newline costs 2 once serialized, so an
   // observation cut to 8 KB of raw text would still be ~16 KB of JSON.
   it('--json: a newline-dense observation is cut to 8 KB of JSON, not 8 KB of raw text', () => {

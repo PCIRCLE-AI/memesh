@@ -17,7 +17,7 @@
 // here — that is the decided scope of #494, not an oversight.
 // =============================================================================
 
-import type { Entity } from './types.js';
+import type { Entity, Relation } from './types.js';
 import type { RetrievalMeta } from './operations.js';
 import { MEMORY_DATA_NOTICE } from './work-topology.js';
 
@@ -35,10 +35,14 @@ export const RECALL_RESPONSE_MAX_BYTES = 32 * 1024;
 // those keys are added, without having to know their exact final shape
 // up front.
 const RESPONSE_METADATA_RESERVE_BYTES = 128;
+// CLI appends one newline after JSON.stringify; keep that byte inside the
+// advertised wire budget too.
+const RESPONSE_WIRE_MAX_BYTES = RECALL_RESPONSE_MAX_BYTES - 1;
 
 export interface RecallTruncationInfo {
   observations?: { shown: number; total: number };
   tags?: { shown: number; total: number };
+  relations?: { shown: number; total: number };
 }
 
 export type AgentRecallEntity = Entity & { truncated?: RecallTruncationInfo; projects?: string[] };
@@ -65,6 +69,8 @@ export interface RecallForAgentResult {
   /** Present iff whole entities were dropped from the end to keep the
    *  response under RECALL_RESPONSE_MAX_BYTES. */
   entities_omitted?: { shown: number; total: number };
+  /** Present when conflict detail was shortened after ranked entities. */
+  conflicts_omitted?: { shown: number; total: number };
   /** Present iff the caller asked for project labels (a project-scoped
    *  recall): each entity then also carries `projects`. */
   scope?: RecallScope;
@@ -93,6 +99,19 @@ function truncateToBytes(text: string, maxBytes: number): { text: string; cutByt
  *  more whole item. */
 function bytesWith(kept: string[], item: string): number {
   return byteLength(JSON.stringify([...kept, item]));
+}
+
+function jsonArrayBytes<T>(items: T[]): number {
+  return byteLength(JSON.stringify(items));
+}
+
+function packRelations(relations: Relation[], budgetBytes: number): { kept: Relation[]; total: number } {
+  const kept: Relation[] = [];
+  for (const relation of relations) {
+    if (jsonArrayBytes([...kept, relation]) > budgetBytes) break;
+    kept.push(relation);
+  }
+  return { kept, total: relations.length };
 }
 
 /** Cut one observation so that `[<it>]` fits in `budgetBytes` of JSON, with
@@ -158,17 +177,41 @@ function packObservations(
   return { kept, total, cutMidway };
 }
 
-/** Cap one entity's observations + tags to RECALL_ENTITY_CONTENT_MAX_BYTES,
+/** Cap one entity's observations + tags + relations to RECALL_ENTITY_CONTENT_MAX_BYTES,
  *  and always drop `file:*` tags (a fixed default, not size-driven — they
  *  exist for pre-edit recall's own DB lookups, not for an agent to read). */
-function capEntityForAgent(entity: Entity, labelProject: boolean): AgentRecallEntity {
+function capEntityForAgent(entity: Entity, labelProject: boolean, includeRelations = true): AgentRecallEntity {
   const visibleTags = (entity.tags ?? []).filter((t) => !t.startsWith('file:'));
   const observations = entity.observations ?? [];
+  const relations = entity.relations ?? [];
 
-  const tagsResult = packTags(visibleTags, RECALL_ENTITY_CONTENT_MAX_BYTES);
-  const tagsBytesUsed = byteLength(JSON.stringify(tagsResult.kept));
-  const observationsBudget = Math.max(0, RECALL_ENTITY_CONTENT_MAX_BYTES - tagsBytesUsed);
-  const obsResult = packObservations(observations, observationsBudget);
+  // Preserve normal responses byte-for-byte in their existing field order;
+  // only the overflow path below re-prioritizes content.
+  if (byteLength(JSON.stringify(observations)) + byteLength(JSON.stringify(visibleTags)) + (includeRelations ? jsonArrayBytes(relations) : 0) <= RECALL_ENTITY_CONTENT_MAX_BYTES) {
+    const uncapped: AgentRecallEntity = { ...entity, tags: visibleTags, observations };
+    if (!includeRelations && relations.length > 0) {
+      uncapped.relations = [];
+      uncapped.truncated = { relations: { shown: 0, total: relations.length } };
+    }
+    if (labelProject) uncapped.projects = (entity.tags ?? []).filter((t) => t.startsWith('project:')).map((t) => t.slice('project:'.length)).sort();
+    return uncapped;
+  }
+
+  // Only an initial run of project tags is guaranteed to survive after the
+  // body is packed. A project tag behind an ordinary one must not shrink the
+  // body merely to be dropped again when the ordinary prefix fills the tag
+  // budget; scope still labels it separately when requested.
+  const prefixProjectTags: string[] = [];
+  for (const tag of visibleTags) {
+    if (!tag.startsWith('project:')) break;
+    prefixProjectTags.push(tag);
+  }
+  const requiredTagBytes = byteLength(JSON.stringify(prefixProjectTags));
+  const obsResult = packObservations(observations, Math.max(0, RECALL_ENTITY_CONTENT_MAX_BYTES - requiredTagBytes));
+  const observationsBytes = byteLength(JSON.stringify(obsResult.kept));
+  const tagsResult = packTags(visibleTags, Math.max(0, RECALL_ENTITY_CONTENT_MAX_BYTES - observationsBytes));
+  const tagsBytes = byteLength(JSON.stringify(tagsResult.kept));
+  const relationsResult = packRelations(relations, includeRelations ? Math.max(0, RECALL_ENTITY_CONTENT_MAX_BYTES - observationsBytes - tagsBytes) : 0);
 
   const truncated: RecallTruncationInfo = {};
   if (obsResult.kept.length < obsResult.total || obsResult.cutMidway) {
@@ -177,8 +220,16 @@ function capEntityForAgent(entity: Entity, labelProject: boolean): AgentRecallEn
   if (tagsResult.kept.length < tagsResult.total) {
     truncated.tags = { shown: tagsResult.kept.length, total: tagsResult.total };
   }
+  if (relationsResult.kept.length < relationsResult.total) {
+    truncated.relations = { shown: relationsResult.kept.length, total: relationsResult.total };
+  }
 
-  const capped: AgentRecallEntity = { ...entity, tags: tagsResult.kept, observations: obsResult.kept };
+  const capped: AgentRecallEntity = {
+    ...entity,
+    tags: tagsResult.kept,
+    observations: obsResult.kept,
+    ...(entity.relations ? { relations: relationsResult.kept } : {}),
+  };
   // Every project the memory belongs to ([] for none), read from the uncapped
   // tags: the tag cap may drop a project tag itself, and a memory can carry several.
   if (labelProject) capped.projects = (entity.tags ?? []).filter((t) => t.startsWith('project:')).map((t) => t.slice('project:'.length)).sort();
@@ -201,48 +252,92 @@ export function capRecallForAgent(result: {
   retrieval: RetrievalMeta;
   results?: RecallForAgentResult['results'];
 }, scope?: RecallScope): RecallForAgentResult {
-  const cappedEntities = result.entities.map((e) => capEntityForAgent(e, scope !== undefined));
-  const totalEntities = cappedEntities.length;
-  const responseBudget = RECALL_RESPONSE_MAX_BYTES - RESPONSE_METADATA_RESERVE_BYTES;
+  // First decide the ranked entity prefix from bodies alone. Relation detail
+  // is deliberately a second pass: four relation-heavy hits must not crowd a
+  // later small memory body out of the response.
+  const bodyEntities = result.entities.map((e) => capEntityForAgent(e, scope !== undefined, false));
+  const detailedEntities = result.entities.map((e) => capEntityForAgent(e, scope !== undefined));
+  const totalEntities = bodyEntities.length;
+  const responseBudget = RESPONSE_WIRE_MAX_BYTES - RESPONSE_METADATA_RESERVE_BYTES;
+
+  const candidate = (entities: AgentRecallEntity[], conflicts: string[], results?: RecallForAgentResult['results']) => agentRecallEnvelope({
+    data_notice: MEMORY_DATA_NOTICE,
+    entities,
+    conflicts,
+    retrieval: result.retrieval,
+    ...(results ? { results } : {}),
+    ...(scope ? { scope } : {}),
+  });
+
+  // A caller-controlled scope/results/retrieval envelope can itself exceed
+  // the wire budget. Do not silently omit its meaning or emit invalidly large
+  // JSON: callers must narrow their request.
+  if (byteLength(JSON.stringify(candidate([], [], result.results))) > RESPONSE_WIRE_MAX_BYTES) {
+    throw new Error('Recall response metadata exceeds the 32 KiB limit; narrow the request before retrying.');
+  }
 
   // Entities arrive already ranked (most relevant first, per rankEntities);
   // walk down from "keep everything" so we keep the longest relevant
   // prefix that fits, not an arbitrary subset.
   let shownCount = 0;
   for (let count = totalEntities; count >= 0; count--) {
-    const shown = new Set(cappedEntities.slice(0, count).map(e => e.id));
+    const shown = new Set(bodyEntities.slice(0, count).map(e => e.id));
     const results = result.results?.map(r => r.status === 'found' && !shown.has(r.id) ? { id: r.id, status: 'omitted' as const } : r);
-    const candidateBytes = byteLength(JSON.stringify({
-      entities: cappedEntities.slice(0, count),
-      conflicts: result.conflicts,
-      retrieval: result.retrieval,
-      scope,
-      results,
-      data_notice: MEMORY_DATA_NOTICE,
-    }));
+    // Reserve no conflicts here: ranked entities and their bodies win over
+    // diagnostic detail. Conflicts are packed only after this prefix is fixed.
+    const candidateBytes = byteLength(JSON.stringify(candidate(bodyEntities.slice(0, count), [], results)));
     if (candidateBytes <= responseBudget) {
       shownCount = count;
       break;
     }
   }
 
-  const shownEntities = cappedEntities.slice(0, shownCount);
+  const shownEntities = bodyEntities.slice(0, shownCount);
   const entitiesDropped = shownCount < totalEntities;
+  const shown = new Set(shownEntities.map(e => e.id));
+  const finalResults = result.results?.map(r => r.status === 'found' && !shown.has(r.id) ? { id: r.id, status: 'omitted' as const } : r);
+  // Add low-priority relation detail only after every selected body fits.
+  for (let index = 0; index < shownEntities.length; index++) {
+    const proposed = [...shownEntities];
+    proposed[index] = detailedEntities[index];
+    if (byteLength(JSON.stringify(candidate(proposed, [], finalResults))) <= responseBudget) shownEntities[index] = detailedEntities[index];
+  }
+
+  const keptConflicts: string[] = [];
+  const noConflictBytes = byteLength(JSON.stringify(candidate(shownEntities, [], finalResults)));
+  // `agentRecallEnvelope` omits an empty conflicts key, so calculate the
+  // one-time key/bracket overhead from a single harmless serialized item.
+  const oneEmptyConflictBytes = byteLength(JSON.stringify(candidate(shownEntities, [''], finalResults)));
+  const conflictKeyBytes = oneEmptyConflictBytes - noConflictBytes - byteLength(JSON.stringify(''));
+  let conflictBytes = noConflictBytes;
+  for (const conflict of result.conflicts) {
+    const itemBytes = byteLength(JSON.stringify(conflict));
+    const nextBytes = conflictBytes + itemBytes + (keptConflicts.length === 0 ? conflictKeyBytes : 1);
+    // Keep the same reserve used for final truncation counters. A conflict
+    // omitted at this point must still leave room to say so.
+    if (nextBytes > responseBudget) break;
+    keptConflicts.push(conflict);
+    conflictBytes = nextBytes;
+  }
+  const conflictsDropped = keptConflicts.length < result.conflicts.length;
   const anyContentTruncated = shownEntities.some((e) => e.truncated !== undefined);
 
   const envelope: RecallForAgentResult = {
     data_notice: MEMORY_DATA_NOTICE,
     entities: shownEntities,
-    conflicts: result.conflicts,
+    conflicts: keptConflicts,
     retrieval: result.retrieval,
   };
   if (result.results) {
-    const shown = new Set(shownEntities.map(e => e.id));
-    envelope.results = result.results.map(r => r.status === 'found' && !shown.has(r.id) ? { id: r.id, status: 'omitted' } : r);
+    envelope.results = finalResults;
   }
-  if (anyContentTruncated || entitiesDropped) envelope.truncated = true;
+  if (anyContentTruncated || entitiesDropped || conflictsDropped) envelope.truncated = true;
   if (entitiesDropped) envelope.entities_omitted = { shown: shownCount, total: totalEntities };
+  if (conflictsDropped) envelope.conflicts_omitted = { shown: keptConflicts.length, total: result.conflicts.length };
   if (scope) envelope.scope = scope;
+  if (byteLength(JSON.stringify(agentRecallEnvelope(envelope))) > RESPONSE_WIRE_MAX_BYTES) {
+    throw new Error('Recall response metadata exceeds the 32 KiB limit; narrow the request before retrying.');
+  }
   return envelope;
 }
 
@@ -257,6 +352,7 @@ export function agentRecallEnvelope(r: RecallForAgentResult) {
     ...(r.conflicts.length > 0 ? { conflicts: r.conflicts } : {}),
     ...(r.truncated ? { truncated: r.truncated } : {}),
     ...(r.entities_omitted ? { entities_omitted: r.entities_omitted } : {}),
+    ...(r.conflicts_omitted ? { conflicts_omitted: r.conflicts_omitted } : {}),
     ...(r.scope ? { scope: r.scope } : {}),
   };
 }

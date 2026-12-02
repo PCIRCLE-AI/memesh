@@ -326,7 +326,10 @@ raise --limit)` note when truncated.
 `"source": "keyword"` and `relevance`, a value from 0 to 1 derived from the
 result's position in the search's own candidate order — the keyword index's
 BM25 order, or newest first when `retrieval.mode` is `"scan"` — which feeds the
-ranking; it is not the raw BM25 score. The empty-query
+ranking; it is not the raw BM25 score. Exact name or title matches come first.
+Recency in the score measures last access. A frequently read older decision can
+outrank a newly written one. Use `supersedes` when a decision replaces an earlier one.
+The empty-query
 listing (recent memories) carries no `match` field — a listing is not a match.
 In CLI word-search output (not `--json`, not `--ids`), observations longer than 500 characters are additionally capped on display with `… (+N more chars)`, and an observation
 the size cap below already cut shows `… (cut; use memesh export for the full text)`
@@ -335,9 +338,9 @@ instead; storage always carries the full text. `--json` is subject to the size c
 
 **Size cap (MCP and CLI only)**: the MCP `recall` tool and `memesh recall`
 (including `--json`) cap what comes back, because this answer can go straight
-into an agent's context. Each returned entity's `observations` + `tags` are
-capped at 8 KB of JSON-serialized bytes, and the whole response is capped at
-32 KB. `file:*` tags (written for pre-edit recall's own database lookups —
+into an agent's context. Each returned memory budgets 8 KiB for observations,
+visible tags and relations. The recall JSON is limited to 32 KiB in UTF-8.
+`file:*` tags (written for pre-edit recall's own database lookups —
 `memesh why`, the PreToolUse hook — never for reading) are omitted
 unconditionally, not just when the cap is hit.
 
@@ -361,9 +364,8 @@ An observation is dropped whole, from the end (the first ones are kept) —
 except the very first one being packed: if that single observation alone is
 larger than the whole 8 KB entity budget, it is cut mid-way instead of
 hidden, with the observation TEXT ending in a marker showing how much was
-cut, e.g. `"…the text up to the cut… … (+41318 more bytes)"`. Tags are packed
-first, so an entity whose tags fill nearly all of the 8 KB shows no
-observations at all, still reported as `{"shown": 0, "total": N}`.
+cut, e.g. `"…the text up to the cut… … (+41318 more bytes)"`. When space is
+tight, observations take priority over ordinary tags and relation details.
 
 When the size cap forces whole entities out of the response (each already
 capped to 8 KB, and 32 KB / 8 KB leaves room for only a few), the envelope
@@ -389,7 +391,7 @@ tags and full observation text; the cap protects only agent-context responses.
 
 **Relations in results stay inside the project searched.** A recall limited to one project (the bound project, `project`, or a `project:<name>` `tag`) shows only relations whose far end is in that project's default scope: that project's memories, memories with no project, global ones that are not untrusted, and the decisions, lessons and preferences of any project that are not untrusted and not from its memory folder, plus a memory folder's trusted preferences and feedback. A relation to another project's memory is left out and is indistinguishable from one that does not exist. Every recall except `cross_project` also leaves out a relation to an archived memory unless `include_archived` is set, and a relation to a memory outside the requested `namespace`. The exception is a `supersedes` link: its archived far end is kept (in the same project scope), so a reader of the new memory sees what it replaced. A result says how many relations to archived memories it left out in `archived_relations_omitted` (present only above 0; add `include_archived` to see them); a relation left out because it points into another project is not counted. `cross_project` is the explicit way to see relations into other projects, and it narrows nothing. A `tag` that is not a project tag, and a CLI or HTTP recall with no selector, search every project, so they do not narrow by project, but the archived and namespace rules above still apply. The `GET /v1/entities` routes and `export` return relations as stored.
 
-**Conflict detection**: When any pair of matched entities (before the size cap drops any) have a `contradicts` relation, the object gains a `conflicts` array beside `entities`. Nothing creates that relation automatically — it is stated via `remember`'s `relations` (CLI `--contradicts`; see [remember](#remember)), restored by import, or added when you accept a dreamer conflict proposal, so an absent `conflicts` means "none stated between these results", not "checked and clean":
+**Conflict detection**: When any pair of matched entities (before the size cap drops any) have a `contradicts` relation, the object gains a `conflicts` array beside `entities`. Nothing creates that relation automatically — it is stated via `remember`'s `relations` (CLI `--contradicts`; see [remember](#remember)), restored by import, or added when you accept a dreamer conflict proposal, so check both `conflicts` and `conflicts_omitted` when deciding whether the results disagree:
 
 ```json
 {
@@ -402,7 +404,7 @@ tags and full observation text; the cap protects only agent-context responses.
 }
 ```
 
-Conflict messages are currently unbounded, so extreme conflict sets can exceed the 32 KB response target.
+Within the 32 KiB response budget, recall prioritizes memory content over conflict and relation details. When details are shortened, `conflicts_omitted` on the response and `truncated.relations` on a memory report `{shown, total}`. A positive conflict total is a warning even when no detail fits. Relation counts include only edges visible to this request.
 
 The CLI prints conflict warnings below the results; the `--json` flag outputs the same object envelope (`data_notice` + `entities` + `retrieval`, plus `conflicts` when any exist).
 

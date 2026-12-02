@@ -34940,6 +34940,7 @@ function deriveNote(raw) {
 var RECALL_ENTITY_CONTENT_MAX_BYTES = 8 * 1024;
 var RECALL_RESPONSE_MAX_BYTES = 32 * 1024;
 var RESPONSE_METADATA_RESERVE_BYTES = 128;
+var RESPONSE_WIRE_MAX_BYTES = RECALL_RESPONSE_MAX_BYTES - 1;
 function byteLength(text2) {
   return Buffer.byteLength(text2, "utf8");
 }
@@ -34957,6 +34958,18 @@ function truncateToBytes(text2, maxBytes) {
 }
 function bytesWith(kept, item) {
   return byteLength(JSON.stringify([...kept, item]));
+}
+function jsonArrayBytes(items) {
+  return byteLength(JSON.stringify(items));
+}
+function packRelations(relations, budgetBytes) {
+  const kept = [];
+  for (const relation of relations) {
+    if (jsonArrayBytes([...kept, relation]) > budgetBytes)
+      break;
+    kept.push(relation);
+  }
+  return { kept, total: relations.length };
 }
 function cutToFit(obs, budgetBytes) {
   let limit = budgetBytes;
@@ -35000,13 +35013,32 @@ function packObservations(observations, budgetBytes) {
   }
   return { kept, total, cutMidway };
 }
-function capEntityForAgent(entity, labelProject) {
+function capEntityForAgent(entity, labelProject, includeRelations = true) {
   const visibleTags = (entity.tags ?? []).filter((t) => !t.startsWith("file:"));
   const observations = entity.observations ?? [];
-  const tagsResult = packTags(visibleTags, RECALL_ENTITY_CONTENT_MAX_BYTES);
-  const tagsBytesUsed = byteLength(JSON.stringify(tagsResult.kept));
-  const observationsBudget = Math.max(0, RECALL_ENTITY_CONTENT_MAX_BYTES - tagsBytesUsed);
-  const obsResult = packObservations(observations, observationsBudget);
+  const relations = entity.relations ?? [];
+  if (byteLength(JSON.stringify(observations)) + byteLength(JSON.stringify(visibleTags)) + (includeRelations ? jsonArrayBytes(relations) : 0) <= RECALL_ENTITY_CONTENT_MAX_BYTES) {
+    const uncapped = { ...entity, tags: visibleTags, observations };
+    if (!includeRelations && relations.length > 0) {
+      uncapped.relations = [];
+      uncapped.truncated = { relations: { shown: 0, total: relations.length } };
+    }
+    if (labelProject)
+      uncapped.projects = (entity.tags ?? []).filter((t) => t.startsWith("project:")).map((t) => t.slice("project:".length)).sort();
+    return uncapped;
+  }
+  const prefixProjectTags = [];
+  for (const tag of visibleTags) {
+    if (!tag.startsWith("project:"))
+      break;
+    prefixProjectTags.push(tag);
+  }
+  const requiredTagBytes = byteLength(JSON.stringify(prefixProjectTags));
+  const obsResult = packObservations(observations, Math.max(0, RECALL_ENTITY_CONTENT_MAX_BYTES - requiredTagBytes));
+  const observationsBytes = byteLength(JSON.stringify(obsResult.kept));
+  const tagsResult = packTags(visibleTags, Math.max(0, RECALL_ENTITY_CONTENT_MAX_BYTES - observationsBytes));
+  const tagsBytes = byteLength(JSON.stringify(tagsResult.kept));
+  const relationsResult = packRelations(relations, includeRelations ? Math.max(0, RECALL_ENTITY_CONTENT_MAX_BYTES - observationsBytes - tagsBytes) : 0);
   const truncated = {};
   if (obsResult.kept.length < obsResult.total || obsResult.cutMidway) {
     truncated.observations = { shown: obsResult.kept.length, total: obsResult.total };
@@ -35014,7 +35046,15 @@ function capEntityForAgent(entity, labelProject) {
   if (tagsResult.kept.length < tagsResult.total) {
     truncated.tags = { shown: tagsResult.kept.length, total: tagsResult.total };
   }
-  const capped = { ...entity, tags: tagsResult.kept, observations: obsResult.kept };
+  if (relationsResult.kept.length < relationsResult.total) {
+    truncated.relations = { shown: relationsResult.kept.length, total: relationsResult.total };
+  }
+  const capped = {
+    ...entity,
+    tags: tagsResult.kept,
+    observations: obsResult.kept,
+    ...entity.relations ? { relations: relationsResult.kept } : {}
+  };
   if (labelProject)
     capped.projects = (entity.tags ?? []).filter((t) => t.startsWith("project:")).map((t) => t.slice("project:".length)).sort();
   if (Object.keys(truncated).length > 0)
@@ -35022,45 +35062,76 @@ function capEntityForAgent(entity, labelProject) {
   return capped;
 }
 function capRecallForAgent(result, scope) {
-  const cappedEntities = result.entities.map((e) => capEntityForAgent(e, scope !== void 0));
-  const totalEntities = cappedEntities.length;
-  const responseBudget = RECALL_RESPONSE_MAX_BYTES - RESPONSE_METADATA_RESERVE_BYTES;
+  const bodyEntities = result.entities.map((e) => capEntityForAgent(e, scope !== void 0, false));
+  const detailedEntities = result.entities.map((e) => capEntityForAgent(e, scope !== void 0));
+  const totalEntities = bodyEntities.length;
+  const responseBudget = RESPONSE_WIRE_MAX_BYTES - RESPONSE_METADATA_RESERVE_BYTES;
+  const candidate = (entities, conflicts, results) => agentRecallEnvelope({
+    data_notice: MEMORY_DATA_NOTICE,
+    entities,
+    conflicts,
+    retrieval: result.retrieval,
+    ...results ? { results } : {},
+    ...scope ? { scope } : {}
+  });
+  if (byteLength(JSON.stringify(candidate([], [], result.results))) > RESPONSE_WIRE_MAX_BYTES) {
+    throw new Error("Recall response metadata exceeds the 32 KiB limit; narrow the request before retrying.");
+  }
   let shownCount = 0;
   for (let count = totalEntities; count >= 0; count--) {
-    const shown = new Set(cappedEntities.slice(0, count).map((e) => e.id));
-    const results = result.results?.map((r) => r.status === "found" && !shown.has(r.id) ? { id: r.id, status: "omitted" } : r);
-    const candidateBytes = byteLength(JSON.stringify({
-      entities: cappedEntities.slice(0, count),
-      conflicts: result.conflicts,
-      retrieval: result.retrieval,
-      scope,
-      results,
-      data_notice: MEMORY_DATA_NOTICE
-    }));
+    const shown2 = new Set(bodyEntities.slice(0, count).map((e) => e.id));
+    const results = result.results?.map((r) => r.status === "found" && !shown2.has(r.id) ? { id: r.id, status: "omitted" } : r);
+    const candidateBytes = byteLength(JSON.stringify(candidate(bodyEntities.slice(0, count), [], results)));
     if (candidateBytes <= responseBudget) {
       shownCount = count;
       break;
     }
   }
-  const shownEntities = cappedEntities.slice(0, shownCount);
+  const shownEntities = bodyEntities.slice(0, shownCount);
   const entitiesDropped = shownCount < totalEntities;
+  const shown = new Set(shownEntities.map((e) => e.id));
+  const finalResults = result.results?.map((r) => r.status === "found" && !shown.has(r.id) ? { id: r.id, status: "omitted" } : r);
+  for (let index = 0; index < shownEntities.length; index++) {
+    const proposed = [...shownEntities];
+    proposed[index] = detailedEntities[index];
+    if (byteLength(JSON.stringify(candidate(proposed, [], finalResults))) <= responseBudget)
+      shownEntities[index] = detailedEntities[index];
+  }
+  const keptConflicts = [];
+  const noConflictBytes = byteLength(JSON.stringify(candidate(shownEntities, [], finalResults)));
+  const oneEmptyConflictBytes = byteLength(JSON.stringify(candidate(shownEntities, [""], finalResults)));
+  const conflictKeyBytes = oneEmptyConflictBytes - noConflictBytes - byteLength(JSON.stringify(""));
+  let conflictBytes = noConflictBytes;
+  for (const conflict of result.conflicts) {
+    const itemBytes = byteLength(JSON.stringify(conflict));
+    const nextBytes = conflictBytes + itemBytes + (keptConflicts.length === 0 ? conflictKeyBytes : 1);
+    if (nextBytes > responseBudget)
+      break;
+    keptConflicts.push(conflict);
+    conflictBytes = nextBytes;
+  }
+  const conflictsDropped = keptConflicts.length < result.conflicts.length;
   const anyContentTruncated = shownEntities.some((e) => e.truncated !== void 0);
   const envelope = {
     data_notice: MEMORY_DATA_NOTICE,
     entities: shownEntities,
-    conflicts: result.conflicts,
+    conflicts: keptConflicts,
     retrieval: result.retrieval
   };
   if (result.results) {
-    const shown = new Set(shownEntities.map((e) => e.id));
-    envelope.results = result.results.map((r) => r.status === "found" && !shown.has(r.id) ? { id: r.id, status: "omitted" } : r);
+    envelope.results = finalResults;
   }
-  if (anyContentTruncated || entitiesDropped)
+  if (anyContentTruncated || entitiesDropped || conflictsDropped)
     envelope.truncated = true;
   if (entitiesDropped)
     envelope.entities_omitted = { shown: shownCount, total: totalEntities };
+  if (conflictsDropped)
+    envelope.conflicts_omitted = { shown: keptConflicts.length, total: result.conflicts.length };
   if (scope)
     envelope.scope = scope;
+  if (byteLength(JSON.stringify(agentRecallEnvelope(envelope))) > RESPONSE_WIRE_MAX_BYTES) {
+    throw new Error("Recall response metadata exceeds the 32 KiB limit; narrow the request before retrying.");
+  }
   return envelope;
 }
 function agentRecallEnvelope(r) {
@@ -35072,6 +35143,7 @@ function agentRecallEnvelope(r) {
     ...r.conflicts.length > 0 ? { conflicts: r.conflicts } : {},
     ...r.truncated ? { truncated: r.truncated } : {},
     ...r.entities_omitted ? { entities_omitted: r.entities_omitted } : {},
+    ...r.conflicts_omitted ? { conflicts_omitted: r.conflicts_omitted } : {},
     ...r.scope ? { scope: r.scope } : {}
   };
 }
