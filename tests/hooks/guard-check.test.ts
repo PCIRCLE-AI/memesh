@@ -67,7 +67,9 @@ describe('Feature: lesson guards at the PreToolUse hooks', () => {
     const loader = path.join(tmpHome, 'sqlite-fixture.mjs');
     fs.writeFileSync(loader, 'import { MemeshDatabase } from ' + JSON.stringify(sqlite)
       + '; const prototype = MemeshDatabase.prototype;\n' + script);
-    return ['--import', loader];
+    // Node's --import treats a Windows drive path as an URL scheme. Use the
+    // file URL on every platform so the fault fixture reaches the real hook.
+    return ['--import', pathToFileURL(loader).href];
   }
 
   const bashGuard = {

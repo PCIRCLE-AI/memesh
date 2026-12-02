@@ -142,7 +142,7 @@ describe('Feature: release scripts never edit the real ~/.memesh', () => {
       fs.writeFileSync(path.join(fixture, 'src/core/new.ts'), 'export const added = true;\n');
       const untracked = check();
       expect(untracked.status).toBe(1);
-      expect(untracked.stderr).toContain('dist/core/new.js');
+      expect(untracked.stderr).toContain(path.join('dist', 'core', 'new.js'));
       fs.writeFileSync(path.join(fixture, 'build.mjs'), "throw new Error('fixture build failed')");
       const failed = check();
       expect(failed.status).toBe(1);

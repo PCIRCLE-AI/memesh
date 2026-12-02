@@ -51,6 +51,7 @@ describe('isMainModule', () => {
 
   it('keeps the typed path for child-process ownership', () => {
     expect(executedEntryPath('file:///module.mjs', '/typed/entry.mjs')).toBe('/typed/entry.mjs');
-    expect(executedEntryPath('file:///module.mjs', null as never)).toBe('/module.mjs');
+    const modulePath = path.join(os.tmpdir(), 'memesh-module-entry.mjs');
+    expect(executedEntryPath(pathToFileURL(modulePath).href, null as never)).toBe(modulePath);
   });
 });
