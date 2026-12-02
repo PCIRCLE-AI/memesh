@@ -6,6 +6,7 @@
 // always-on capture path survives a missing or stale dist/ while staying
 // byte-locked to core — eliminating the hand-mirror drift behind the P0 FTS bug.
 // ============================================================================
+import { describeInvalidValue } from './briefing-level.js';
 export const SESSION_LIMIT_MIN = 1;
 export const SESSION_LIMIT_MAX = 100;
 export const SESSION_LIMIT_DEFAULT = 10;
@@ -53,14 +54,16 @@ export function resolveSessionLimit(envRaw, configValue) {
         if (kind === 'above')
             return { value: SESSION_LIMIT_MAX, effectiveSource: 'env', adjustments };
     }
-    if (typeof configValue === 'number') {
-        const kind = classify(configValue);
+    if (configValue !== undefined) {
+        const numeric = typeof configValue === 'number' ? configValue : NaN;
+        const kind = classify(numeric);
         if (kind === 'valid')
-            return { value: configValue, effectiveSource: 'config', adjustments };
+            return { value: numeric, effectiveSource: 'config', adjustments };
+        const displayValue = typeof configValue === 'number' ? String(configValue) : describeInvalidValue(configValue);
         adjustments.push({
             source: 'config',
-            raw: String(configValue),
-            displayValue: String(configValue),
+            raw: displayValue,
+            displayValue,
             cause: causeText(kind),
             shortCause: shortCauseText(kind),
         });

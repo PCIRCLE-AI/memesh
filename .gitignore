@@ -8,8 +8,8 @@ pnpm-lock.yaml
 # run npm scripts (security model), so compiled JS must be in the repo
 # for the plugin to run on clone. See .claude-plugin/mcp.json, which uses local dist/.
 # Build it with `npm run build` before committing.
-build/
-out/
+/build/
+/out/
 !.claude-plugin/*/dist/
 
 # Build incrementals (still ignored)
@@ -51,8 +51,10 @@ Desktop.ini
 # === Database & data ===
 *.db
 *.sqlite
-data/
-!data/.gitkeep
+/data/
+!/data/.gitkeep
+# The public benchmark guide tells users to download its corpus here.
+/benchmarks/longmemeval/data/
 .memesh/
 
 # === Test & coverage ===
@@ -61,14 +63,14 @@ coverage/
 test-*.json
 
 # === Logs ===
-logs/
+/logs/
 *.log
 
 # === TypeScript ===
 *.tsbuildinfo
 
 # === Temp files ===
-tmp/
+/tmp/
 temp/
 *.tmp
 *.backup
@@ -78,9 +80,10 @@ temp/
 
 # === Non-core project files ===
 media/
-examples/
+/examples/
 !docs/examples/
 landing-page/
+# Add a directory exception for each new tracked benchmark.
 # benchmarks/* not benchmarks/ — git does not descend into an excluded
 # directory, so a `!` exception under `benchmarks/` never takes effect and new
 # files in the published evidence pack cannot be added without -f.
@@ -88,13 +91,13 @@ landing-page/
 # Un-ignoring the DIRECTORY is enough: `benchmarks/*` only matches its direct
 # children, so everything below `benchmarks/longmemeval/` is trackable once git
 # descends into it. Do not add a recursive `!benchmarks/longmemeval/**` — a
-# later negation wins, so it would override the global `.env` and `data/` rules
+# later negation wins, so it would override the `.env` and benchmark data rules
 # above for this whole subtree, in a public repo, in the one directory
 # REPRODUCE.md tells people to download a dataset into.
 benchmarks/*
 !benchmarks/longmemeval/
 !benchmarks/token/
-experiments/
+/experiments/
 .archive/
 MIGRATION.md
 Dockerfile.test

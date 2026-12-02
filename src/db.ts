@@ -113,8 +113,8 @@ export function openDatabase(dbPath?: string, opts: { busyTimeoutMs?: number; re
   // -wal/-shm beside it when the database path is a symlink.
   const missing = sidecars.filter((file) => !fs.existsSync(file)).map((file) => file.slice(realPath.length));
   const folderWritable = isWritable(realDir);
-  // An explicit diagnostic read must not create an empty WAL/SHM in a writable
-  // directory either. Pending journal pages still require a normal read-only open.
+  // Explicit diagnostics avoid creating empty sidecars. Pending pages still
+  // require a normal read-only connection.
   if (opts.readOnly && folderWritable && fs.existsSync(realPath) && !hasPagesWaiting(realPath)) {
     db = openInitialisedDatabase(resolvedPath, opts, { immutableFile: realPath, readOnly: true });
     return db;
@@ -153,7 +153,7 @@ export function openDatabase(dbPath?: string, opts: { busyTimeoutMs?: number; re
         { fix },
       );
     }
-    db = openInitialisedDatabase(resolvedPath, opts, { immutableFile: realPath, readOnly: opts.readOnly });
+    db = openInitialisedDatabase(resolvedPath, opts, { immutableFile: realPath, readOnly: true, checkReadable: !opts.readOnly });
     const reason = `${realDir} is read-only, so ${path.basename(realPath)} is open for reads only and writes are refused`;
     readOnlyFolder = {
       note: `${reason}. ${notYours ? fix : `To write to it again, run: ${fix}`}`,
@@ -189,12 +189,17 @@ export function openDatabase(dbPath?: string, opts: { busyTimeoutMs?: number; re
   // release exists to eliminate.
   // A caller that passed `busyTimeoutMs` has a time limit (a hook). Heavy one-time maintenance —
   // a database backup and a backfill — waits for a process with none.
-  db = openInitialisedDatabase(resolvedPath, { ...opts, maintenance: opts.busyTimeoutMs === undefined }, { readOnly: opts.readOnly });
+  const ownerProtected = !opts.readOnly && ownerWriteCommand(resolvedPath) !== undefined;
+  db = openInitialisedDatabase(resolvedPath, { ...opts, maintenance: opts.busyTimeoutMs === undefined }, {
+    readOnly: opts.readOnly || ownerProtected,
+    checkReadable: ownerProtected,
+  });
   // Opened read-only because the owner took write access away: every later
   // write will be refused, so say once, here, what gives it back. (Not for a
   // caller that asked for a read-only open: it knows, and a diagnostic reports
   // the state in its own words.)
-  const writeBack = opts.readOnly ? undefined : ownerWriteCommand(resolvedPath);
+  // A schema read in WAL mode can create sidecars, so include their paths.
+  const writeBack = ownerProtected ? ownerWriteCommand(resolvedPath) : undefined;
   if (writeBack) {
     try {
       process.stderr.write(
@@ -217,7 +222,7 @@ export function openDatabase(dbPath?: string, opts: { busyTimeoutMs?: number; re
 export function openInitialisedDatabase(
   resolvedPath: string,
   opts: { busyTimeoutMs?: number; maintenance?: boolean } = {},
-  mode: { immutableFile?: string; readOnly?: boolean } = {},
+  mode: { immutableFile?: string; readOnly?: boolean; checkReadable?: boolean } = {},
 ): MemeshDatabase {
   // `immutable=1`, read-only: for a database in a folder that cannot be written, when no -wal holds pages. The
   // address is the REAL file's (see openDatabase); nothing is ever written through it.
@@ -226,8 +231,13 @@ export function openInitialisedDatabase(
     : new MemeshDatabase(resolvedPath, mode.readOnly ? { readOnly: true } : undefined);
   // A caller that only reads (a diagnostic) gets the file as it is: no schema work, no migration, no sweep.
   // A database behind the current schema is then read as it is, and the caller says so.
-  if (mode.readOnly) return opening;
   try {
+    if (mode.readOnly) {
+      // An implicit read-only open still verifies that SQLite can read the
+      // schema, including any sidecars it needs, before returning a handle.
+      if (mode.checkReadable) opening.pragma('schema_version');
+      return opening;
+    }
     if (opts.busyTimeoutMs !== undefined) {
       opening.pragma(`busy_timeout = ${opts.busyTimeoutMs}`);
       giveUpIfWriteLocked(opening);

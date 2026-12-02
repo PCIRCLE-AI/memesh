@@ -469,6 +469,11 @@ worktree-scoped shell activity. A parity test checks shared commands.
 | prompt-recall.js | UserPromptSubmit | Bring content for at most two matching memories, at most one assistant conversation, within a 4 KiB UTF-8 context budget; opening title indexes do not suppress content |
 | guard-check.js | PreToolUse (Bash) | Fire accepted lesson-guards against the command about to run (warn-only; fires counted) |
 
+Lesson guard patterns may repeat individual characters or character classes.
+Group repetitions must have a finite upper bound. Bash, Edit and Write guards
+match complete inputs up to 65,536 UTF-16 code units. For larger inputs or an
+exhausted matching budget, the hook records a diagnostic and lets the tool proceed.
+
 ### Pre-Edit Recall (`scripts/hooks/pre-edit-recall.js`)
 
 - **Trigger**: `PreToolUse` event on `Edit` and `Write` tools

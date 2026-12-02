@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   ConfigUnreadableError,
+  CONFIG_FILE_MAX_BYTES,
   findRetiredConfigKeys,
   getConfigDir,
   getConfigPath,
@@ -187,14 +188,14 @@ describe('FTS-only config', () => {
     expect(rawConfig()).toEqual({ llm: { provider: 'ollama' }, autoUpdate: 'major' });
   });
 
-  it('does not expose malformed retained values', () => {
+  it('passes the raw sessionLimit to its resolver and filters other malformed settings', () => {
     fs.writeFileSync(getConfigPath(), JSON.stringify({
       autoCapture: 'yes',
       sessionLimit: 'ten',
       autoUpdate: 'automatic',
       setupCompleted: 1,
     }));
-    expect(readConfig()).toEqual({});
+    expect(readConfig()).toEqual({ sessionLimit: 'ten' });
   });
 
   it('hardens the settings directory and file on POSIX systems', () => {
@@ -227,6 +228,26 @@ describe('FTS-only config', () => {
     fs.writeFileSync(getConfigPath(), '[]');
     expect(readConfigResult().state).toBe('unreadable');
     expect(() => updateConfig({ autoCapture: true })).toThrow(ConfigUnreadableError);
+  });
+
+  it('bounds an oversized config read and refuses to replace it', () => {
+    fs.writeFileSync(getConfigPath(), Buffer.alloc(CONFIG_FILE_MAX_BYTES + 1, 0x20));
+    expect(readConfigResult().state).toBe('unreadable');
+    expect(() => updateConfig({ autoCapture: true })).toThrow(ConfigUnreadableError);
+  });
+
+  it('allows the exact UTF-8 byte limit and preserves settings if the next write exceeds it', () => {
+    const initial = { autoCapture: false, extension: '記憶' };
+    const withBriefing = JSON.stringify({ ...initial, briefing: 'minimal' }, null, 2);
+    initial.extension += 'x'.repeat(CONFIG_FILE_MAX_BYTES - Buffer.byteLength(withBriefing));
+    fs.writeFileSync(getConfigPath(), JSON.stringify(initial));
+
+    updateConfig({ briefing: 'minimal' });
+    const before = fs.readFileSync(getConfigPath());
+    expect(before.byteLength).toBe(CONFIG_FILE_MAX_BYTES);
+    expect(() => updateConfig({ briefing: 'standard' })).toThrow(/byte limit/);
+    expect(fs.readFileSync(getConfigPath())).toEqual(before);
+    expect(readConfigResult()).toEqual({ config: { autoCapture: false, briefing: 'minimal' }, state: 'ok' });
   });
 });
 

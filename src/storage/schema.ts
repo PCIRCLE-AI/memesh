@@ -124,6 +124,17 @@ ${NETWORK_METADATA_SCHEMA_SQL}`;
  */
 export const MEMORY_READ_TABLES: readonly string[] = ['entities', 'observations', 'tags'];
 
+/** The non-FTS tables and entity columns every current local schema owns. */
+export const CURRENT_SCHEMA_TABLES: readonly string[] = [
+  'entities', 'observations', 'relations', 'tags', 'memesh_metadata', 'hook_runs',
+  'agent_session_aliases', 'agent_session_launchers',
+];
+export const CURRENT_ENTITY_COLUMNS: readonly string[] = [
+  'id', 'name', 'type', 'created_at', 'metadata', 'status', 'access_count',
+  'last_accessed_at', 'confidence', 'valid_from', 'valid_until', 'namespace',
+  'recall_hits', 'recall_misses', 'title',
+];
+
 /**
  * Whether every named table exists (a virtual table counts). A reader asks
  * this before reading memories: a missing table is "no memories yet", not a
@@ -134,6 +145,15 @@ export function hasTables(db: MemeshDatabase, names: readonly string[]): boolean
     .prepare(`SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN (${names.map(() => '?').join(', ')})`)
     .get(...names) as { n: number };
   return row.n === names.length;
+}
+
+/** Read-only schema verdict for status/doctor: no DDL and no migration. */
+export function hasCurrentSchema(db: MemeshDatabase): boolean {
+  if (!hasTables(db, CURRENT_SCHEMA_TABLES)) return false;
+  const columns = new Set(
+    (db.prepare('PRAGMA table_info(entities)').all() as Array<{ name: string }>).map((column) => column.name),
+  );
+  return CURRENT_ENTITY_COLUMNS.every((column) => columns.has(column));
 }
 
 // FTS5 virtual table — separate so opens that don't need it stay lean.

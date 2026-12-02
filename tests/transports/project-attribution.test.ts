@@ -63,6 +63,7 @@ describe('#527 MCP: learn takes an optional project', () => {
     ['task_state', { project: '/Users/x/proj', goal: 'g' }],
     ['task_state', { project: 'C:\\Users\\x\\proj', goal: 'g' }],
     ['briefing', { project: '' }],
+    ['briefing', { project: 'bad\u009bproject\u202e' }],
     ...['a/b', './foo', '../foo', '~/foo', 'a\\b'].flatMap((project): Array<[string, Record<string, unknown>]> => [
       ['learn', { error: 'e', fix: 'f', project }],
       ['task_state', { project, goal: 'g' }],
@@ -78,6 +79,13 @@ describe('#527 MCP: learn takes an optional project', () => {
     const r = await handleTool('task_state', { project: '.ssh', goal: 'g' }, 'claude-code');
     expect(r.isError).toBeUndefined();
     expect(JSON.parse(textOf(r)).project).toBe('.ssh');
+  });
+
+  it('keeps ordinary Unicode project identifiers while refusing controls and bidi formatting', async () => {
+    expect(projectScopeRejection('專案-é')).toBeNull();
+    expect(projectScopeRejection('dir/a\u202eb')).not.toContain('\u202e');
+    expect(projectScopeRejection('bad\u009bproject')).toMatch(/control or bidirectional/);
+    expect(projectScopeRejection('bad\u202eproject')).toMatch(/control or bidirectional/);
   });
 
   it('task_state keeps reaching a state stored under a decomposed-Unicode key (no canonicalising)', async () => {

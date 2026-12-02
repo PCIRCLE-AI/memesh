@@ -114,12 +114,26 @@ describe('Feature: lesson guards at the PreToolUse hooks', () => {
     expect(typeof meta.guard.last_fired_at).toBe('string');
   });
 
+  it('skips an unsafe stored guard and still delivers the next valid Bash warning', () => {
+    const unsafeId = seedGuardedLesson({ ...bashGuard, pattern: '(ticket-[0-9]+)+' }, 'legacy-ticket-guard');
+    const validId = seedGuardedLesson(bashGuard);
+    const { stdout } = runHook('guard-check.js', {
+      tool_name: 'Bash', tool_input: { command: 'git checkout -- sample.txt' },
+    });
+    expect(JSON.parse(stdout).hookSpecificOutput.additionalContext).toContain(`[mem:${validId}]`);
+    const log = fs.readFileSync(path.join(tmpHome, 'hook-outcomes.jsonl'), 'utf8');
+    expect(log.trim().split('\n').map(line => JSON.parse(line))).toContainEqual(expect.objectContaining({
+      entity: `lesson:${unsafeId}`, outcome: 'error', reason: expect.stringContaining('guard skipped:'),
+    }));
+    expect(log).not.toContain('sample.txt');
+  });
+
   it('a guard whose stored pattern no longer compiles is recorded as an error outcome naming the lesson, not skipped in silence (#523)', () => {
     const lessonId = seedGuardedLesson({ ...bashGuard, pattern: '***REDACTED***' });
     const { stdout } = runHook('guard-check.js', { tool_name: 'Bash', tool_input: { command: 'git checkout -- .' } });
     expect(stdout).toBe('');
     const lines = fs.readFileSync(path.join(tmpHome, 'hook-outcomes.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-    const invalid = lines.find((l) => l.outcome === 'error' && String(l.reason).includes('guard pattern does not compile'));
+    const invalid = lines.find((l) => l.outcome === 'error' && l.reason === 'guard skipped: SyntaxError');
     expect(invalid, 'the skipped guard leaves a record').toBeTruthy();
     expect(invalid.entity).toBe(`lesson:${lessonId}`);
   });
@@ -128,7 +142,7 @@ describe('Feature: lesson guards at the PreToolUse hooks', () => {
     const lessonId = seedGuardedLesson({ ...bashGuard, tool: 'Edit', pattern: '***REDACTED***' });
     runHook('pre-edit-recall.js', { tool_name: 'Edit', tool_input: { file_path: '/repo/src/a.ts', new_string: 'x' } });
     const lines = fs.readFileSync(path.join(tmpHome, 'hook-outcomes.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-    const invalid = lines.find((l) => l.hook === 'pre-edit-recall' && l.outcome === 'error' && String(l.reason).includes('guard pattern does not compile'));
+    const invalid = lines.find((l) => l.hook === 'pre-edit-recall' && l.outcome === 'error' && l.reason === 'guard skipped: SyntaxError');
     expect(invalid, 'the skipped guard leaves a record').toBeTruthy();
     expect(invalid.entity).toBe(`lesson:${lessonId}`);
   });

@@ -108,11 +108,26 @@ CREATE TABLE IF NOT EXISTS hook_runs (
 -- only when the key is genuinely absent — once per database lifetime.
 ${NETWORK_METADATA_SCHEMA_SQL}`;
 export const MEMORY_READ_TABLES = ['entities', 'observations', 'tags'];
+export const CURRENT_SCHEMA_TABLES = [
+    'entities', 'observations', 'relations', 'tags', 'memesh_metadata', 'hook_runs',
+    'agent_session_aliases', 'agent_session_launchers',
+];
+export const CURRENT_ENTITY_COLUMNS = [
+    'id', 'name', 'type', 'created_at', 'metadata', 'status', 'access_count',
+    'last_accessed_at', 'confidence', 'valid_from', 'valid_until', 'namespace',
+    'recall_hits', 'recall_misses', 'title',
+];
 export function hasTables(db, names) {
     const row = db
         .prepare(`SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN (${names.map(() => '?').join(', ')})`)
         .get(...names);
     return row.n === names.length;
+}
+export function hasCurrentSchema(db) {
+    if (!hasTables(db, CURRENT_SCHEMA_TABLES))
+        return false;
+    const columns = new Set(db.prepare('PRAGMA table_info(entities)').all().map((column) => column.name));
+    return CURRENT_ENTITY_COLUMNS.every((column) => columns.has(column));
 }
 export const FTS_SQL = `
 CREATE VIRTUAL TABLE IF NOT EXISTS entities_fts USING fts5(

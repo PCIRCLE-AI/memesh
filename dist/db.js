@@ -63,7 +63,7 @@ export function openDatabase(dbPath, opts = {}) {
                     ? `${realDir} belongs to another user, so you cannot make it writable. ${fix}`
                     : `Copy the database to a writable folder and point MEMESH_DB_PATH at the copy, or make the folder writable: ${fix}`)), { fix });
         }
-        db = openInitialisedDatabase(resolvedPath, opts, { immutableFile: realPath, readOnly: opts.readOnly });
+        db = openInitialisedDatabase(resolvedPath, opts, { immutableFile: realPath, readOnly: true, checkReadable: !opts.readOnly });
         const reason = `${realDir} is read-only, so ${path.basename(realPath)} is open for reads only and writes are refused`;
         readOnlyFolder = {
             note: `${reason}. ${notYours ? fix : `To write to it again, run: ${fix}`}`,
@@ -81,8 +81,12 @@ export function openDatabase(dbPath, opts = {}) {
         }
         return db;
     }
-    db = openInitialisedDatabase(resolvedPath, { ...opts, maintenance: opts.busyTimeoutMs === undefined }, { readOnly: opts.readOnly });
-    const writeBack = opts.readOnly ? undefined : ownerWriteCommand(resolvedPath);
+    const ownerProtected = !opts.readOnly && ownerWriteCommand(resolvedPath) !== undefined;
+    db = openInitialisedDatabase(resolvedPath, { ...opts, maintenance: opts.busyTimeoutMs === undefined }, {
+        readOnly: opts.readOnly || ownerProtected,
+        checkReadable: ownerProtected,
+    });
+    const writeBack = ownerProtected ? ownerWriteCommand(resolvedPath) : undefined;
     if (writeBack) {
         try {
             process.stderr.write(`MeMesh: ${resolvedPath} is read-only, so it is open for reads only and writes will be refused. ` +
@@ -96,9 +100,12 @@ export function openInitialisedDatabase(resolvedPath, opts = {}, mode = {}) {
     const opening = mode.immutableFile
         ? new MemeshDatabase(immutableAddress(mode.immutableFile), { readOnly: true })
         : new MemeshDatabase(resolvedPath, mode.readOnly ? { readOnly: true } : undefined);
-    if (mode.readOnly)
-        return opening;
     try {
+        if (mode.readOnly) {
+            if (mode.checkReadable)
+                opening.pragma('schema_version');
+            return opening;
+        }
         if (opts.busyTimeoutMs !== undefined) {
             opening.pragma(`busy_timeout = ${opts.busyTimeoutMs}`);
             giveUpIfWriteLocked(opening);

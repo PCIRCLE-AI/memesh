@@ -160,6 +160,18 @@ describe('memesh config list / get: the sessionLimit in effect (#431)', () => {
 
   const sessionLimitLines = (out: string) => out.split('\n').filter((l) => /^\s*sessionLimit:/.test(l));
 
+  it.each([['"50"', '"50"'], ['null', 'null'], ['1e400', 'Infinity']])(
+    'explains an invalid stored sessionLimit %s', (json, display) => {
+      fs.mkdirSync(path.join(home, '.memesh'), { recursive: true });
+      fs.writeFileSync(path.join(home, '.memesh', 'config.json'), `{"sessionLimit":${json}}`);
+      const r = runCli(home, ['config', 'list'], null);
+      expect(r.status, r.stderr).toBe(0);
+      expect(sessionLimitLines(r.stdout)).toEqual([
+        `  sessionLimit: ${display} (not a whole number; the SessionStart hook uses the default 10)`,
+      ]);
+    },
+  );
+
   it('a valid stored value is shown plainly, unchanged from before', () => {
     const r = runCli(home, ['config', 'list'], { sessionLimit: 42 });
     expect(sessionLimitLines(r.stdout)).toEqual(['  sessionLimit: 42']);

@@ -81,6 +81,31 @@ describe('Feature: #520 a read-only database stays read-only', () => {
       .toThrow(/readonly/i);
   });
 
+  it.skipIf(!posix)('defers a pending lesson repair while the file is read-only, then runs it when writable', () => {
+    openDatabase(dbPath).prepare("INSERT INTO entities (name, type) VALUES ('old-lesson', 'lesson')").run();
+    closeDatabase();
+    fs.chmodSync(dbPath, 0o400);
+    const bytes = fs.readFileSync(dbPath);
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const lessonType = () => openDatabase(dbPath).prepare("SELECT type FROM entities WHERE name = 'old-lesson'").get();
+    try {
+      for (let i = 0; i < 2; i++) {
+        expect(lessonType()).toEqual({ type: 'lesson' });
+        closeDatabase();
+      }
+      expect(stderr.mock.calls.map(([message]) => String(message))).toEqual([
+        expect.stringContaining('is read-only'), expect.stringContaining('is read-only'),
+      ]);
+      expect(fs.readFileSync(dbPath)).toEqual(bytes);
+      for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+        if (fs.existsSync(file)) fs.chmodSync(file, 0o600);
+      }
+      expect(lessonType()).toEqual({ type: 'lesson_learned' });
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   it.skipIf(!posix)('a world-readable writable database is still tightened to owner-only', () => {
     fs.chmodSync(dbPath, 0o644);
     openDatabase(dbPath);

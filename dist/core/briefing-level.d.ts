@@ -9,6 +9,7 @@ export interface BriefingLevelResolution {
         value: string;
     } | null;
 }
+export declare function describeInvalidValue(value: unknown): string;
 export declare function resolveBriefingLevel(envValue: string | undefined, configValue: unknown): BriefingLevelResolution;
 export interface BriefingLevelPolicy {
     global: boolean;

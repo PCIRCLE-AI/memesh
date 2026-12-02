@@ -32,6 +32,10 @@ export declare const SKIP_REASONS: {
     readonly commitLineMissing: "a git commit ran but printed no commit line";
     readonly commitHeadBaseline: "recorded the repository HEAD baseline; no history was backfilled";
     readonly commitHeadUnchanged: "a commit-like command completed but repository HEAD did not change";
+    readonly commitOtherWorktree: "the git command targeted a different repository or worktree";
+    readonly commitTargetUnknown: "the git command target could not be confirmed as this worktree";
+    readonly noteIngestLocked: "the database was locked, so changed notes will be retried on the next Stop";
+    readonly noiseMaintenanceLocked: "the database was locked, so session-start maintenance was deferred";
     readonly commitHeadUnresolvable: "a commit-like command ran but repository HEAD could not be resolved";
     readonly commitsAlreadyProcessed: "all commits in this range were already processed";
     readonly alreadyCaptured: "this session was already captured";
@@ -123,6 +127,7 @@ export declare const SKIP_REASONS: {
 export declare const UNRECOGNISED_REASON = "unrecognised reason";
 export declare function renderableSkipReason(reason: string | undefined): string;
 export declare function isGitCommitCommand(command: string): boolean;
+export declare function gitCommitDirectorySteps(command: string): string[][] | null;
 export declare const NOT_TRIGGERED_SKIP_REASONS: Readonly<Record<string, readonly string[]>>;
 export declare const UNCLASSIFIED_SKIP_HOOKS: readonly ["messages", "pre-edit-recall", "user-prompt-intent", "guard-check", "stop-message-gate", "codex-plan-activity", "codex-busy-message-notice", "prompt-recall"];
 export declare const NEVER_RAN_GRACE_HOURS = 72;

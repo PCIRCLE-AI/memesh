@@ -111,6 +111,26 @@ function bundle(): ExportResult {
 }
 
 describe.each(transports)('#594 backup restore over %s', (transport) => {
+  it('preserves bundle metadata through the transport and reports its bounded omissions', async () => {
+    const data = {
+      version: '4', exported_at: '2024-01-02T03:04:05Z', entity_count: 1,
+      entities: [{
+        name: 'metadata-omissions', type: 'note', namespace: 'personal', observations: ['fact'], tags: [], relations: [],
+        metadata: { guard: { enabled: true }, unknown_from_newer_build: 'x', signal_score: 2 },
+      }],
+    };
+
+    const result = await importVia(transport, data);
+    expect(result.ok, result.text).toBe(true);
+    if (transport === 'cli') {
+      expect(result.text).toContain('metadata left out (2 not importable, 1 invalid)');
+    } else {
+      const body = JSON.parse(result.text) as { data?: { dropped_metadata?: unknown }; dropped_metadata?: unknown };
+      const dropped = transport === 'http' ? body.data?.dropped_metadata : body.dropped_metadata;
+      expect(dropped).toEqual({ not_importable: 2, invalid: 1, existing_entity: 0 });
+    }
+  });
+
   it.each([false, true])('append restores a relation to an existing target with new text=%s', async (withText) => {
     const kg = new KnowledgeGraph(getDatabase());
     kg.createEntity('append-source', 'note', { observations: ['local fact'], tags: ['local-tag'] });

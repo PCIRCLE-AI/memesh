@@ -328,6 +328,10 @@ export const SKIP_REASONS = {
   commitHeadBaseline: 'recorded the repository HEAD baseline; no history was backfilled',
   /** post-commit #321: a commit-like command completed without moving HEAD. */
   commitHeadUnchanged: 'a commit-like command completed but repository HEAD did not change',
+  commitOtherWorktree: 'the git command targeted a different repository or worktree',
+  commitTargetUnknown: 'the git command target could not be confirmed as this worktree',
+  noteIngestLocked: 'the database was locked, so changed notes will be retried on the next Stop',
+  noiseMaintenanceLocked: 'the database was locked, so session-start maintenance was deferred',
   /** post-commit #321: repository state could not identify a commit safely. */
   commitHeadUnresolvable: 'a commit-like command ran but repository HEAD could not be resolved',
   commitsAlreadyProcessed: 'all commits in this range were already processed',
@@ -507,9 +511,7 @@ export function renderableSkipReason(reason: string | undefined): string {
  * whose path has a space must not be invisible to liveness.
  *
  * Known deviations, accepted — this is a classifier, not a shell parser:
- *   - text that merely CONTAINS the shape classifies as a commit: a heredoc
- *     or a quoted string (`echo 'run git commit -m x'`), and `git -C commit
- *     log` (a directory named `commit`);
+ *   - a heredoc containing a command can still classify as a commit;
  * `commit-tree` is plumbing that prints an unattached object id rather than
  * moving HEAD, so it remains outside this hook. #321 deliberately includes
  * commit, merge, cherry-pick and revert and lets the HEAD comparison decide
@@ -521,16 +523,22 @@ export function isGitCommitCommand(command: string): boolean {
   // ("any -flag" vs "-C <value>", "quoted" vs "\S+") backtracks
   // exponentially on a crafted string — inside a hook with a timeout. Every
   // character is visited a bounded number of times here.
-  const start = /(?:^|[\s;&|(`/])git(?=\s)/g;
+  for (const _ of commitInvocations(command)) return true;
+  return false;
+}
+
+function* commitInvocations(command: string) {
+  const start = /\\[\s\S]|'[^']*(?:'|$)|"(?:[^"\\]|\\[\s\S])*(?:"|$)|((?:^|[\s;&|(`/])git)(?=\s)/g;
   let m: RegExpExecArray | null;
   while ((m = start.exec(command)) !== null) {
-    const walk = commitFollowsGit(command, m.index + m[0].length);
-    if (walk.commit) return true;
+    if (!m[1]) continue;
+    const offset = m.index + m[0].length;
+    const walk = commitFollowsGit(command, offset);
+    if (walk.commit) yield { offset, end: walk.end, dirs: walk.dirs };
     // Resume after what this invocation consumed; a `git` inside its
     // option values is not a new command.
     if (walk.end > start.lastIndex) start.lastIndex = walk.end;
   }
-  return false;
 }
 
 const VALUE_OPTIONS = new Set(['-C', '-c', '--git-dir', '--work-tree', '--namespace']);
@@ -539,26 +547,71 @@ const COMMIT_END = /[\s;&|)`]/;
 /** From just after `git`: skip global options, then is the subcommand `commit`? */
 const COMMIT_SUBCOMMANDS = ['commit', 'merge', 'cherry-pick', 'revert'] as const;
 
-function commitFollowsGit(s: string, i: number): { commit: boolean; end: number } {
+function commitFollowsGit(s: string, i: number): { commit: boolean; end: number; dirs: string[] | null } {
+  let dirs: string[] | null = [];
   for (;;) {
     const afterSpace = skipSpace(s, i);
-    if (afterSpace === i) return { commit: false, end: i };
+    if (afterSpace === i) return { commit: false, end: i, dirs };
     i = afterSpace;
     const subcommand = COMMIT_SUBCOMMANDS.find((candidate) => s.startsWith(candidate, i));
     if (subcommand) {
       const next = s[i + subcommand.length];
-      return { commit: next === undefined || COMMIT_END.test(next), end: i + subcommand.length };
+      return { commit: next === undefined || COMMIT_END.test(next), end: i + subcommand.length, dirs };
     }
-    if (s[i] !== '-') return { commit: false, end: i };
+    if (s[i] !== '-') return { commit: false, end: i, dirs };
     const optionEnd = tokenEnd(s, i);
     const option = s.slice(i, optionEnd);
     i = optionEnd;
     if (VALUE_OPTIONS.has(option)) {
       const valueStart = skipSpace(s, i);
-      if (valueStart === i || valueStart >= s.length) return { commit: false, end: valueStart };
+      if (valueStart === i || valueStart >= s.length) return { commit: false, end: valueStart, dirs };
       i = valueEnd(s, valueStart);
+      const value = s.slice(valueStart, i);
+      if (option === '-C') {
+        const dir = literalShellPath(value);
+        if (dir === null || (i < s.length && !/\s/.test(s[i]))) dirs = null;
+        else dirs?.push(dir);
+      }
+      if (option === '-c' && /(?:core\.worktree|include)/i.test(value)) dirs = null;
     }
+    if (/^--(?:git-dir|work-tree|namespace|config-env)(?:=|$)/.test(option) || /^-C./.test(option)) dirs = null;
   }
+}
+
+// Never expand a path from tool text. The narrow forms accepted here are
+// enough to verify common explicit targets without interpreting a shell.
+function literalShellPath(word: string): string | null {
+  if (/^'[^'\r\n]*'$/.test(word)) return word.slice(1, -1);
+  if (/^"[^"\\$`\r\n]*"$/.test(word)) return word.slice(1, -1);
+  return /^[\p{L}\p{N}_.:/-]+$/u.test(word) ? word : null;
+}
+
+/** Literal path steps for commit-like invocations, or null for ambiguous targets. */
+export function gitCommitDirectorySteps(command: string): string[][] | null {
+  const invocations = [...commitInvocations(command)];
+  if (invocations.length === 0) return [];
+  // Only consider a directory-changing prefix, not words in a commit message.
+  const first = invocations[0].offset;
+  const prefix = command.slice(0, first - 3);
+  if (/\bGIT_(?:DIR|WORK_TREE|COMMON_DIR)=/.test(command)) return null;
+  let base: string[] = [];
+  if (/(?:^|[\s;&|()])(?:cd|pushd|popd)(?=\s)/.test(prefix)) {
+    // A single literal `cd … && git …` can be proved. Chained, expanded,
+    // conditional, or failed directory changes cannot be inferred.
+    const cd = /^\s*cd[ \t]+('[^'\r\n]*'|"[^"\r\n]*"|[^\s"';&|()]+)[ \t]*&&\s*(?:[^\s;&|()]+\/)?$/.exec(prefix);
+    const dir = cd ? literalShellPath(cd[1]) : null;
+    if (!dir || dir.startsWith('-')) return null;
+    base = [dir];
+  }
+  // A second directory change between commit invocations makes it unclear
+  // which worktree produced the result, even if the first was literal.
+  const targets: string[][] = [];
+  for (const [i, invocation] of invocations.entries()) {
+    if (invocation.dirs === null) return null;
+    if (i > 0 && /[;&|\n]\s*(?:cd|pushd|popd)(?=\s)/.test(command.slice(invocations[i - 1].end, invocation.offset))) return null;
+    targets.push([...base, ...invocation.dirs]);
+  }
+  return targets;
 }
 
 function skipSpace(s: string, i: number): number {
@@ -615,9 +668,9 @@ function valueEnd(s: string, i: number): number {
  * a narrower door than the one above, not a new kind of false alarm.
  */
 export const NOT_TRIGGERED_SKIP_REASONS: Readonly<Record<string, readonly string[]>> = {
-  'post-commit': [SKIP_REASONS.notBash, SKIP_REASONS.notGitCommit],
+  'post-commit': [SKIP_REASONS.notBash, SKIP_REASONS.notGitCommit, SKIP_REASONS.commitOtherWorktree, SKIP_REASONS.commitTargetUnknown],
   'session-summary': [SKIP_REASONS.alreadyCaptured, SKIP_REASONS.noSessionId, SKIP_REASONS.noRecallSessionRecord, SKIP_REASONS.noEligibleRecallRows, SKIP_REASONS.noAssistantText],
-  'session-start': [SKIP_REASONS.noSessionId],
+  'session-start': [SKIP_REASONS.noSessionId, SKIP_REASONS.noiseMaintenanceLocked],
   // #324: the Stop-side pair. Both fire on EVERY Stop, i.e. every turn, and
   // both correctly do nothing on most of them — a turn that edited no note
   // file, and a turn that made no decision. Counted as runs they filled the
@@ -633,7 +686,7 @@ export const NOT_TRIGGERED_SKIP_REASONS: Readonly<Record<string, readonly string
   //     (#324 H8), so this reason can hide a permissions failure.
   //   - noteNothingNew: the files WERE read and a decision was made about
   //     them. Same stance as session-summary's low-signal skips.
-  'note-ingest': [SKIP_REASONS.noNoteChanged],
+  'note-ingest': [SKIP_REASONS.noNoteChanged, SKIP_REASONS.noteIngestLocked],
   'remember-nudge': [SKIP_REASONS.trivialTurn, SKIP_REASONS.noDecisionMove],
 };
 

@@ -32,7 +32,7 @@ import { manifestScope } from './manifest-scope.js';
 import { claudeCodePresent, codexPresent, geminiPresent, isOnPath } from './host-presence.js';
 import { UNSPACED_SCRIPT_GLOB_RUN3 } from '../storage/fts-index.js';
 import { isSqliteSelfCheckFailure, isUnsupportedNode, MemeshDatabase, nodeProblem } from '../storage/sqlite.js';
-import { isTransientDbError } from '../storage/schema.js';
+import { hasCurrentSchema, isTransientDbError } from '../storage/schema.js';
 import { AUTO_CAPTURE_TAG } from './types.js';
 import { parseSqliteUtcMs } from './time-utils.js';
 import { autoCaptureDecision } from './capture-flag.js';
@@ -387,6 +387,35 @@ function schemaBehindNote(databasePath: string = getDbPath()): string {
   try { writeBack = ownerWriteCommand(databasePath); } catch { writeBack = undefined; }
   if (writeBack) return `${base}, and the database file is read-only, so a memesh command could not update it either. First ${writeBack}; then ${update}`;
   return `${base}: ${update}`;
+}
+
+export type ReadOnlyDatabaseInspection =
+  | { kind: 'current' | 'absent' }
+  | { kind: 'schema-behind' | 'unavailable'; summary: string; fix: string };
+
+/**
+ * Small status-path companion to doctor: verify the core read schema through
+ * doctor's no-create/read-only opener, without running host, network, or
+ * capture diagnostics. `hasCurrentSchema` is the schema owner's shared
+ * migration surface; a missing part is an upgrade-needed state, not a migration.
+ */
+export function inspectDatabaseReadOnly(databasePath: string = getDbPath()): ReadOnlyDatabaseInspection {
+  const wasOpen = isDatabaseOpen();
+  try {
+    const db = openDatabaseForDoctor(databasePath);
+    if (hasCurrentSchema(db)) return { kind: 'current' };
+    return {
+      kind: 'schema-behind',
+      summary: `Database at ${databasePath} has a layout older than this version.`,
+      fix: schemaBehindNote(databasePath),
+    };
+  } catch (err) {
+    if (err instanceof NoDatabaseYetError) return { kind: 'absent' };
+    const detail = err instanceof Error ? err.message : String(err);
+    return { kind: 'unavailable', summary: `Database at ${databasePath} could not be read: ${detail}`, fix: 'Run `memesh doctor` for a diagnosis.' };
+  } finally {
+    if (!wasOpen) closeDatabase();
+  }
 }
 
 /**

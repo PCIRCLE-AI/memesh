@@ -80,8 +80,8 @@ export function layerOf(type) {
     return 'knowledge';
 }
 export function topologyLine(entity, maxChars) {
-    const title = entity.title?.trim();
-    const snippet = entity.snippet?.trim();
+    const title = entity.title?.trim() && stripControlChars(entity.title).trim() ? entity.title.trim() : undefined;
+    const snippet = entity.snippet?.trim() && stripControlChars(entity.snippet).trim() ? entity.snippet.trim() : undefined;
     const given = (title || snippet || '').replace(/~[0-9a-f]{32}\b/g, '');
     const handle = Number.isInteger(entity.id) && entity.id > 0 ? ` [mem:${entity.id}]` : '';
     const origin = entity.sharedFrom !== undefined ? ` (from ${entity.sharedFrom})` : '';
@@ -413,10 +413,11 @@ export function buildOpeningContext(taskLines, tailLines, remainingLines, reserv
 const PROJECT_ID_HASH_SUFFIX = /~[0-9a-f]{32}$/;
 export function projectLabel(projectId) {
     const label = projectId.replace(PROJECT_ID_HASH_SUFFIX, '');
-    return label === '' ? projectId : label;
+    return stripControlChars(label === '' ? projectId : label);
 }
 export function jsonStringLiteral(value) {
-    return JSON.stringify(String(value)).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+    return JSON.stringify(String(value).replace(/[\x7f-\x9f\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]+/g, ' '))
+        .replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
 }
 export function stripControlChars(s) {
     return s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200b\u200e\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]+/g, ' ');

@@ -192,6 +192,15 @@ describe('unresolved ${...} placeholders fail the gate', () => {
     expect(findings).toEqual([{ manifest: '.mcp.json', variable: 'CLAUDE_PLUGIN_ROOT', raw: '${CLAUDE_PLUGIN_ROOT}' }]);
   });
 
+  it('scans shipped plugin MCP manifests with their real substitution rules', () => {
+    const root = fixtureRoot();
+    write(root, '.claude-plugin/mcp.json', '{"args":["${CLAUDE_PLUGIN_ROOT}/dist/mcp/server.js"]}');
+    write(root, '.codex-plugin/mcp.json', '{"args":["${CODEX_PLUGIN_ROOT}/dist/mcp/server.js"]}');
+    expect(findUnresolvedPlaceholders(root)).toEqual([
+      { manifest: '.codex-plugin/mcp.json', variable: 'CODEX_PLUGIN_ROOT', raw: '${CODEX_PLUGIN_ROOT}' },
+    ]);
+  });
+
   it('does NOT flag ${CLAUDE_PLUGIN_ROOT} in hooks/hooks.json — plugin-loader-only, always defined there', () => {
     const root = fixtureRoot();
     write(root, 'hooks/hooks.json', JSON.stringify({

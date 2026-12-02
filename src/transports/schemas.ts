@@ -5,7 +5,7 @@
 
 import { z } from 'zod';
 import { NAMESPACES } from '../core/types.js';
-import { isReservedTag } from '../core/work-topology.js';
+import { isReservedTag, stripControlChars } from '../core/work-topology.js';
 import { TITLE_MAX_LENGTH } from '../core/title.js';
 import { deriveNote, NOTE_MAX_CHARS, NOTE_MAX_OBSERVATIONS } from '../core/note-derive.js';
 import {
@@ -22,7 +22,7 @@ const projectRules = (base: z.ZodString) => base.superRefine((value, ctx) => {
 });
 const projectName = projectRules(z.string());
 
-const sanitizeName = (s: string) => s.replace(/[\r\n\t]+/g, ' ').trim();
+const sanitizeName = (s: string) => stripControlChars(s).replace(/[\r\n\t]+/g, ' ').trim();
 const nameField = z.string().min(1).max(255).transform(sanitizeName).refine(s => s.length > 0, {
   message: 'Name must not be blank after sanitization',
 });

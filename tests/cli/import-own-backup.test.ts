@@ -148,7 +148,7 @@ describe('memesh import of your own backup', () => {
       const r = cli(['import', file]);
       expect(r.status, r.stderr).toBe(0);
       expect(row('alpha')?.status).toBe('archived');
-      expect(r.stdout).toContain('Kept archived: 1 memory you archived (forgot), left alone.');
+      expect(r.stdout).toContain('Kept archived: 1 memory.');
       expect(r.stdout).toContain(`run: memesh import ${shellQuote(file)} --restore-archived`);
       // Only beta, which is active and unchanged, counts as skipped; the forgotten alpha has its own line.
       expect(r.stdout).toContain('Imported: 0, Skipped: 1, Appended: 0');
@@ -158,7 +158,7 @@ describe('memesh import of your own backup', () => {
       expect(cli(['remember', '--name', 'beta', '--type', 'note', '--obs', 'NEWER than the backup']).status).toBe(0);
       const r = cli(['import', file, '--restore-archived']);
       expect(r.status, r.stderr).toBe(0);
-      expect(r.stdout).toContain('Restored: 1 memory you archived (forgot), active again.');
+      expect(r.stdout).toContain('Restored: 1 memory active again.');
       expect(row('alpha')?.status).toBe('active');
       expect(row('alpha')?.trust).not.toBe('untrusted');
       expect(observations('alpha')).toEqual(['ALPHA text']);
