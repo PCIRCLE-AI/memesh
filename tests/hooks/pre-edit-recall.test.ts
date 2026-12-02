@@ -2254,6 +2254,27 @@ syncBuiltinESMExports();
       expect(result).toContain('query-string-note');
     });
 
+    it('a GitHub blob URL naming the edited path is injected through the hook', () => {
+      execFileSync('git', ['-C', testDir, 'init'], { stdio: 'ignore' });
+      const db = createTestDb();
+      addEntity(db, 'github-blob-note', 'See https://github.com/o/r/blob/main/CLAUDE.md for details');
+      db.close();
+
+      const result = runHook({ cwd: testDir, tool_input: { file_path: path.join(testDir, 'CLAUDE.md') } });
+      expect(result).toContain('github-blob-note');
+    });
+
+    it('accepts a GitHub blob URL only when its repository path names the edited file', () => {
+      const { containsFileNameLiterally } = require('../../scripts/hooks/_shared.js');
+      const rootFile = { relPath: 'CLAUDE.md', absPath: '/repo/CLAUDE.md' };
+      const nestedFile = { relPath: 'docs/CLAUDE.md', absPath: '/repo/docs/CLAUDE.md' };
+
+      expect(containsFileNameLiterally('See https://github.com/o/r/blob/main/CLAUDE.md', 'CLAUDE.md', rootFile)).toBe(true);
+      expect(containsFileNameLiterally('See https://github.com/o/r/blob/main/docs/CLAUDE.md', 'CLAUDE.md', nestedFile)).toBe(true);
+      expect(containsFileNameLiterally('See https://github.com/o/r/blob/main/docs/CLAUDE.md', 'CLAUDE.md', rootFile)).toBe(false);
+      expect(containsFileNameLiterally('See https://github.com/o/r/blob/main/CLAUDE.md', 'CLAUDE.md', nestedFile)).toBe(false);
+    });
+
     describe('(round 8, item 1) containsFileNameLiterally — trailing separator, pure string test', () => {
       // Direct call, same sanctioned pattern as round 4 finding 4's Windows
       // block: a backslash-separated subpath after the basename

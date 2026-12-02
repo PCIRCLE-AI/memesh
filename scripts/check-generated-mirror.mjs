@@ -142,7 +142,7 @@ export function main() {
       npmSync(['run', 'build'], { cwd: scratch, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
     } catch (err) {
       const detail = [err.stdout, err.stderr].filter(Boolean).join('').trim() || err.message;
-      console.error('✗ build failed, so the committed output cannot be checked against source.\n' + detail);
+      console.error('✗ build failed, so the staged output cannot be checked against source.\n' + detail);
       return 1;
     }
 
@@ -155,13 +155,13 @@ export function main() {
       return 1;
     }
 
-    const drift = BUILD_OUTPUTS.flatMap(output => findGeneratedMirrorDrift(path.join(repoRoot, output), path.join(scratch, output)).map(file => `${output}/${file}`));
+    const drift = BUILD_OUTPUTS.flatMap(output => findGeneratedMirrorDrift(path.join(repoRoot, output), path.join(scratch, output)).map(file => `${output}/${file.split(path.sep).join('/')}`));
 
     // A local rebuild may be current on disk but missing from the staged candidate.
     const unstaged = execFileSync('git', ['ls-files', '--modified', '--others', '--exclude-standard', '--', ...BUILD_OUTPUTS], { encoding: 'utf8' }).trim();
     if (drift.length !== 0 || unstaged !== '') {
       console.error(
-        `✗ committed build output is stale — run 'npm run build' and commit the regenerated files.\n` +
+        `✗ staged build output is stale — run 'npm run build' and commit the regenerated files.\n` +
           `  plugin-marketplace installs run dist/ as committed; they never build.\n`
       );
       if (drift.length !== 0) console.error(drift.map(file => `  ${file}`).join('\n'));
@@ -169,7 +169,7 @@ export function main() {
       return 1;
     }
 
-    console.log(`✓ committed build output (${BUILD_OUTPUTS.join(', ')}) is current`);
+    console.log(`✓ staged build output (${BUILD_OUTPUTS.join(', ')}) is current`);
     return 0;
   } catch (err) {
     console.error('✗ could not check build output: ' + err.message.split('\n')[0]);

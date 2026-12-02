@@ -127,7 +127,7 @@ describe('Feature: release scripts never edit the real ~/.memesh', () => {
       fs.appendFileSync(path.join(fixture, 'build.mjs'), "if (!fs.existsSync('.git') && fs.lstatSync('node_modules').isSymbolicLink()) throw Error('dependencies still shared');\n");
       const staged = check();
       expect(staged.status, staged.stderr).toBe(0);
-      expect(staged.stdout).toContain('build output');
+      expect(staged.stdout).toContain('staged build output');
       fs.writeFileSync(path.join(fixture, 'src/core/kept.ts'), 'export const kept = false;\n');
       const stale = check();
       expect(stale.status).toBe(1);
@@ -142,7 +142,7 @@ describe('Feature: release scripts never edit the real ~/.memesh', () => {
       fs.writeFileSync(path.join(fixture, 'src/core/new.ts'), 'export const added = true;\n');
       const untracked = check();
       expect(untracked.status).toBe(1);
-      expect(untracked.stderr).toContain(path.join('dist', 'core', 'new.js'));
+      expect(untracked.stderr).toContain('dist/core/new.js');
       fs.writeFileSync(path.join(fixture, 'build.mjs'), "throw new Error('fixture build failed')");
       const failed = check();
       expect(failed.status).toBe(1);

@@ -1708,8 +1708,17 @@ function pathMentionMatches(text, prefixEnd, matchStart, matchEnd, editedPath) {
   if (token.length === 0) return false;
   token = foldFinalPathSegment(token);
 
-  const candidates = [editedPath.relPath, editedPath.absPath, editedPath.absPathAsGiven];
-  for (let candidate of candidates) {
+  const githubBlobPath = /^\/\/github\.com\/[^/]+\/[^/]+\/blob\/[^/]+\/(.+)$/.exec(token)?.[1];
+  // The backward scan starts after the protocol's colon, so a GitHub blob
+  // URL arrives as `//github.com/...`. Its repository path is still an exact
+  // file reference when the ref is one URL segment; do not guess slashy refs.
+  if (
+    githubBlobPath != null &&
+    editedPath.relPath != null &&
+    foldFinalPathSegment(editedPath.relPath) === githubBlobPath
+  ) return true;
+
+  for (let candidate of [editedPath.relPath, editedPath.absPath, editedPath.absPathAsGiven]) {
     if (candidate == null) continue;
     candidate = foldFinalPathSegment(candidate);
     if (candidate === token || candidate.endsWith(`/${token}`)) return true;
