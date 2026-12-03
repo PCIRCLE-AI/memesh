@@ -9623,7 +9623,7 @@ __export(auto_update_exports, {
   verifyReleaseForPluginRepair: () => verifyReleaseForPluginRepair
 });
 import { spawn, spawnSync } from "child_process";
-import { createHash as createHash5, X509Certificate } from "crypto";
+import { createHash as createHash5, randomUUID as randomUUID2, X509Certificate } from "crypto";
 import fs15 from "fs";
 import os2 from "os";
 import path13 from "path";
@@ -10714,14 +10714,6 @@ function installGlobal(deps, tarball) {
   if (rootDir === "")
     return { ok: false, reason: AUTO_UPDATE_REASONS.globalDirUnknown, detail: root.stderr };
   const installedDir = path13.join(rootDir, ...PACKAGE_NAME.split("/"));
-  try {
-    for (const name of fs15.readdirSync(path13.dirname(installedDir))) {
-      const m = /^memesh\.rollback-(\d+)$/.exec(name);
-      if (m && !pidAlive(Number(m[1])))
-        fs15.rmSync(path13.join(path13.dirname(installedDir), name), { recursive: true, force: true });
-    }
-  } catch {
-  }
   const had = fs15.existsSync(installedDir);
   const rollbackDir = path13.join(path13.dirname(installedDir), `memesh.rollback-${process.pid}`);
   if (had) {
@@ -10736,21 +10728,37 @@ function installGlobal(deps, tarball) {
       return { ok: false, reason: AUTO_UPDATE_REASONS.rollbackUnavailable, detail: err instanceof Error ? err.message : String(err) };
     }
   }
-  const putBack = () => {
-    if (!had)
-      return true;
-    try {
-      fs15.rmSync(installedDir, { recursive: true, force: true });
-      fs15.renameSync(rollbackDir, installedDir);
-      return true;
-    } catch {
-      return false;
-    }
-  };
   const failed = (reason, detail) => {
-    if (putBack())
-      return { ok: false, reason, detail: `the previous version was put back; npm said: ${detail.trim()}` };
-    return { ok: false, reason: AUTO_UPDATE_REASONS.installNotUndone, detail: `a copy of the previous version is at ${rollbackDir}; npm said: ${detail.trim()}` };
+    const npmFailure = `npm said: ${detail.trim()}`;
+    const incomplete = path13.join(path13.dirname(installedDir), `memesh.incomplete-${process.pid}-${randomUUID2()}`);
+    let moved = false;
+    try {
+      if (had && !fs15.lstatSync(rollbackDir).isDirectory())
+        throw new Error(`invalid rollback directory: ${rollbackDir}`);
+      if (fs15.existsSync(installedDir)) {
+        fs15.renameSync(installedDir, incomplete);
+        moved = true;
+      }
+      if (had)
+        fs15.renameSync(rollbackDir, installedDir);
+    } catch (error62) {
+      let failure2 = error62 instanceof Error ? error62.message : String(error62);
+      if (moved) {
+        try {
+          fs15.renameSync(incomplete, installedDir);
+        } catch (undo) {
+          failure2 += `; restoring the displaced directory: ${undo instanceof Error ? undo.message : String(undo)}`;
+        }
+      }
+      return { ok: false, reason: AUTO_UPDATE_REASONS.installNotUndone, detail: `rollback: ${failure2}; ${npmFailure}` };
+    }
+    if (moved) {
+      try {
+        fs15.rmSync(incomplete, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      } catch {
+      }
+    }
+    return { ok: false, reason, detail: had ? `the previous version was put back; ${npmFailure}` : npmFailure };
   };
   const install = execNpm(deps.exec, ["install", "-g", "--ignore-scripts", tarball]);
   if (install.status !== 0)
@@ -10768,6 +10776,14 @@ function installGlobal(deps, tarball) {
       fs15.rmSync(rollbackDir, { recursive: true, force: true });
     } catch {
     }
+  }
+  try {
+    for (const name of fs15.readdirSync(path13.dirname(installedDir))) {
+      const m = /^memesh\.(?:rollback-(\d+)|incomplete-(\d+)-[0-9a-f-]{36})$/.exec(name);
+      if (m && !pidAlive(Number(m[1] ?? m[2])))
+        fs15.rmSync(path13.join(path13.dirname(installedDir), name), { recursive: true, force: true });
+    }
+  } catch {
   }
   return { ok: true };
 }
@@ -37337,7 +37353,7 @@ var init_conversation_message_migration = __esm({
 import fs32 from "node:fs";
 import path32 from "node:path";
 import os5 from "node:os";
-import { randomUUID as randomUUID4 } from "node:crypto";
+import { randomUUID as randomUUID5 } from "node:crypto";
 function publicMessage(row) {
   return Object.fromEntries(MESSAGE_FIELDS.map((key) => [key, row[key]]));
 }
@@ -37648,7 +37664,7 @@ var init_conversation_messages = __esm({
           throw this.unknownRecipient(!local && !remoteId);
         return this.db.transaction(() => {
           const message = {
-            id: randomUUID4(),
+            id: randomUUID5(),
             sender: from.id,
             sender_host: from.host,
             sender_machine: this.machine,
@@ -37974,7 +37990,7 @@ var init_conversation_messages = __esm({
         AND e.event IN ('rejected','delivered','read','replied','legacy_handled','undelivered_notified'))`).all(new Date(now - DAY).toISOString());
         for (const original of overdue) {
           const notice = {
-            id: randomUUID4(),
+            id: randomUUID5(),
             sender: "memesh",
             sender_host: "system",
             sender_machine: this.machine,
@@ -68054,7 +68070,7 @@ __export(install_id_exports, {
 });
 import fs44 from "fs";
 import path44 from "path";
-import { randomUUID as randomUUID6 } from "crypto";
+import { randomUUID as randomUUID7 } from "crypto";
 function installFilePath() {
   return path44.join(memeshDir(), "install.json");
 }
@@ -68091,7 +68107,7 @@ function getInstallRecord() {
     };
   }
   const record2 = {
-    install_id: randomUUID6(),
+    install_id: randomUUID7(),
     created_at: (/* @__PURE__ */ new Date()).toISOString(),
     schema_version: SCHEMA_VERSION
   };
@@ -72627,7 +72643,7 @@ init_schema();
 init_db();
 import fs16 from "node:fs";
 import path15 from "node:path";
-import { createHash as createHash6, randomUUID as randomUUID2 } from "node:crypto";
+import { createHash as createHash6, randomUUID as randomUUID3 } from "node:crypto";
 import { spawnSync as spawnSync2 } from "node:child_process";
 
 // dist/core/node-salvage.js
@@ -73106,7 +73122,7 @@ function snapshot(source, expected) {
     } catch {
     }
   }
-  const target = `${source}.damaged-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}-${randomUUID2().slice(0, 8)}`;
+  const target = `${source}.damaged-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}-${randomUUID3().slice(0, 8)}`;
   for (const suffix of SUFFIXES)
     if (expected[suffix] !== null)
       copyPrivate(source + suffix, target + suffix);
@@ -73384,7 +73400,7 @@ async function repairDatabase(database, options = {}) {
     requirePrivateWritableDirectory(path15.dirname(source), "repair needs a private writable directory");
     before = family(source);
     copy = snapshot(source, before);
-    recovered = `${source}.recovered-${randomUUID2()}.db`;
+    recovered = `${source}.recovered-${randomUUID3()}.db`;
     let method;
     let reason;
     let tables;
@@ -74356,7 +74372,7 @@ init_paths();
 init_operations();
 init_work_topology();
 init_session_handoff();
-import { randomUUID as randomUUID3 } from "crypto";
+import { randomUUID as randomUUID4 } from "crypto";
 var RECALL_BLOCK = /^\s*\[MeMesh recall\][\s\S]*?(?:\n\s*\n|$)/;
 function withoutRecall(text2) {
   if (!text2.startsWith(`${MEMORY_DATA_NOTICE}
@@ -74385,7 +74401,7 @@ function withoutReceivedMessages(text2, envelopes) {
 }
 var TITLE_MAX_CHARS = 120;
 function captureChatTurn(input2) {
-  const turnId = randomUUID3();
+  const turnId = randomUUID4();
   const received = input2.receivedMessages ?? [];
   const envelopes = received.flatMap((message) => [message.envelope, redactSecrets(message.envelope)]);
   const bodies = received.flatMap((message) => [message.body, redactSecrets(message.body)]);
@@ -75361,7 +75377,7 @@ init_windows_permissions();
 init_conversation_message_migration();
 import fs39 from "node:fs";
 import path38 from "node:path";
-import { randomUUID as randomUUID5 } from "node:crypto";
+import { randomUUID as randomUUID6 } from "node:crypto";
 init_roster();
 init_types2();
 var TABLES = {
@@ -75416,7 +75432,7 @@ async function migrateNetworkMetadata(ctx) {
       makeWindowsPathsPrivate([directory], directory);
     const check2 = openPublicNetworkDatabase(target);
     check2?.close();
-    const stagingPath = path38.join(directory, `.metadata-${randomUUID5()}.db`);
+    const stagingPath = path38.join(directory, `.metadata-${randomUUID6()}.db`);
     temporaryFd = fs39.openSync(stagingPath, "wx", 384);
     temporary = stagingPath;
     if (process.platform === "win32")

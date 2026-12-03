@@ -3117,6 +3117,8 @@ describe('the dependency tree is pinned by the release, and installed without ru
     };
     w.deps.exec = logicalNpmEntry(w.deps.exec);
     expect(await runAutoUpdate(w.deps)).toMatchObject({ outcome: 'failed', reason: AUTO_UPDATE_REASONS.installNotUndone });
+    expect(readAutoUpdateState(w.a.dir)?.detail).toMatch(/rollback: .*ENOENT/);
+    expect(fs.readFileSync(path.join(installedDir, 'NEW'), 'utf8')).toContain('the new version');
     expect(AUTO_UPDATE_REASONS.installNotUndone).toContain('memesh update --reinstall');
     // The new version is what is on disk now; the registry says it is the newest. That is not "up to date".
     w.deps.currentVersion = '4.13.0';
