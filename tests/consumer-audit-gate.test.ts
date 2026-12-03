@@ -32,6 +32,48 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 describe('Feature: the consumer audit cannot pass on an empty tree', () => {
   let binDir: string;
 
+  function writeInstalledConsumerNpm({ auditOutput, auditStatus = 0, auditStderr = '' }: { auditOutput: string; auditStatus?: number; auditStderr?: string }) {
+    fs.writeFileSync(
+      path.join(binDir, 'npm'),
+      [
+        '#!/bin/sh',
+        '[ -n "$MEMESH_TEST_NPM_LOG" ] && printf "%s\\n" "$*" >> "$MEMESH_TEST_NPM_LOG"',
+        'case "$1" in',
+        '  pack) : > "fake-package-0.0.0.tgz"; echo "fake-package-0.0.0.tgz"; exit 0;;',
+        '  install) mkdir -p "node_modules/@pcircle/memesh"; : > "node_modules/@pcircle/memesh/package.json"; exit 0;;',
+        `  audit) printf '%s\\n' ${JSON.stringify(auditOutput)}; ${auditStderr ? `printf '%s\\n' ${JSON.stringify(auditStderr)} >&2; ` : ''}exit ${auditStatus};;`,
+        '  *) exit 0;;',
+        'esac',
+        '',
+      ].join('\n'),
+    );
+    fs.chmodSync(path.join(binDir, 'npm'), 0o755);
+    fs.writeFileSync(
+      path.join(binDir, 'npm.cmd'),
+      [
+        '@echo off',
+        'if not "%MEMESH_TEST_NPM_LOG%"=="" echo %*>> "%MEMESH_TEST_NPM_LOG%"',
+        'if "%~1"=="pack" (',
+        '  type nul > fake-package-0.0.0.tgz',
+        '  echo fake-package-0.0.0.tgz',
+        '  exit /b 0',
+        ')',
+        'if "%~1"=="install" (',
+        '  mkdir "node_modules\\@pcircle\\memesh" 2>nul',
+        '  type nul > "node_modules\\@pcircle\\memesh\\package.json"',
+        '  exit /b 0',
+        ')',
+        'if "%~1"=="audit" (',
+        `  echo ${auditOutput}`,
+        ...(auditStderr ? [`  echo ${auditStderr} 1>&2`] : []),
+        `  exit /b ${auditStatus}`,
+        ')',
+        'exit /b 0',
+        '',
+      ].join('\r\n'),
+    );
+  }
+
   /**
    * A fake `npm` that succeeds at everything and installs nothing:
    *   pack    -> prints a tarball name AND creates the file (so the script's
@@ -168,6 +210,122 @@ describe('Feature: the consumer audit cannot pass on an empty tree', () => {
     });
     expect(res.status).not.toBe(0);
     expect(`${res.stdout}${res.stderr}`).toMatch(/timed out|ETIMEDOUT/i);
+    expect(`${res.stdout}${res.stderr}`).toContain('npm pack');
+  });
+
+  it('suppresses install-time audit/fund but accepts a complete final consumer audit', () => {
+    const report = '{"metadata":{"vulnerabilities":{"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}}}';
+    writeInstalledConsumerNpm({ auditOutput: report });
+    const log = path.join(binDir, 'npm-commands');
+    const res = spawnSync('node', ['scripts/check-consumer-audit.mjs'], {
+      cwd: repoRoot,
+      env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}`, MEMESH_TEST_NPM_LOG: log },
+      encoding: 'utf8',
+      timeout: 120000,
+    });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain('no high-or-worse advisories');
+    const commands = fs.readFileSync(log, 'utf8').trim().split(/\r?\n/);
+    expect(commands).toContain('install --omit=dev --ignore-scripts --no-audit --no-fund ./fake-package-0.0.0.tgz');
+    expect(commands.at(-1)).toBe('audit --omit=dev --audit-level=high --json');
+  });
+
+  it('does not call an incomplete npm audit failure a vulnerability finding', () => {
+    writeInstalledConsumerNpm({ auditOutput: 'npm ERR! code EAI_AGAIN', auditStatus: 1 });
+    const res = spawnSync('node', ['scripts/check-consumer-audit.mjs'], {
+      cwd: repoRoot,
+      env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}` },
+      encoding: 'utf8',
+      timeout: 120000,
+    });
+    const output = `${res.stdout}${res.stderr}`;
+    expect(res.status).not.toBe(0);
+    expect(output).toContain('could not complete during npm audit');
+    expect(output).not.toContain('resolves high-or-worse advisories');
+  });
+
+  it('fails when the complete final consumer audit reports a high advisory', () => {
+    const report = '{"metadata":{"vulnerabilities":{"info":0,"low":0,"moderate":0,"high":1,"critical":0,"total":1}}}';
+    writeInstalledConsumerNpm({ auditOutput: report, auditStatus: 1, auditStderr: 'npm notice simulated stderr' });
+    const res = spawnSync('node', ['scripts/check-consumer-audit.mjs'], {
+      cwd: repoRoot,
+      env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}` },
+      encoding: 'utf8',
+      timeout: 120000,
+    });
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('resolves high-or-worse advisories');
+    expect(res.stderr).toContain(report);
+  });
+
+  it('rejects a pack report that is not one flat tarball file name', () => {
+    fs.writeFileSync(path.join(binDir, 'npm'), '#!/bin/sh\nif [ "$1" = "pack" ]; then echo nested/fake-package.tgz; fi\n');
+    fs.chmodSync(path.join(binDir, 'npm'), 0o755);
+    fs.writeFileSync(path.join(binDir, 'npm.cmd'), '@echo off\r\nif "%~1"=="pack" echo nested/fake-package.tgz\r\n');
+    const res = spawnSync('node', ['scripts/check-consumer-audit.mjs'], {
+      cwd: repoRoot,
+      env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}` },
+      encoding: 'utf8',
+      timeout: 120000,
+    });
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('non-file tarball name');
+  });
+
+  it('fails closed when npm exits non-zero but its JSON counts report no high advisory', () => {
+    const report = '{"metadata":{"vulnerabilities":{"info":0,"low":0,"moderate":0,"high":0,"critical":0,"total":0}}}';
+    writeInstalledConsumerNpm({ auditOutput: report, auditStatus: 1 });
+    const res = spawnSync('node', ['scripts/check-consumer-audit.mjs'], {
+      cwd: repoRoot,
+      env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}` },
+      encoding: 'utf8',
+      timeout: 120000,
+    });
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('exited non-zero without reporting a high-or-worse advisory');
+    expect(res.stdout).not.toContain('no high-or-worse advisories');
+  });
+
+  it('reports a primary audit failure before a temporary-workspace EBUSY', () => {
+    writeInstalledConsumerNpm({ auditOutput: 'npm ERR! code EAI_AGAIN', auditStatus: 1 });
+    const trace = path.join(binDir, 'cleanup-trace');
+    const preload = path.join(binDir, 'cleanup-ebusy.cjs');
+    fs.writeFileSync(preload, [
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      'const remove = fs.rmSync;',
+      'let blocked = false;',
+      'fs.rmSync = (target, ...args) => {',
+      "  if (!blocked && path.basename(String(target)).startsWith('memesh-consumer-audit-')) {",
+      '    blocked = true;',
+      "    fs.writeFileSync(process.env.MEMESH_TEST_CLEANUP_TRACE, String(target));",
+      "    throw Object.assign(new Error('resource busy'), { code: 'EBUSY' });",
+      '  }',
+      '  return remove(target, ...args);',
+      '};',
+      "require('node:module').syncBuiltinESMExports();",
+      '',
+    ].join('\n'));
+    try {
+      const res = spawnSync('node', ['scripts/check-consumer-audit.mjs'], {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
+          NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${preload}`.trim(),
+          MEMESH_TEST_CLEANUP_TRACE: trace,
+        },
+        encoding: 'utf8',
+        timeout: 120000,
+      });
+      const output = `${res.stdout}${res.stderr}`;
+      expect(res.status).not.toBe(0);
+      expect(output).toContain('could not complete during npm audit');
+      expect(output).toContain('could not remove consumer audit workspace (EBUSY)');
+      expect(output).not.toContain('resolves high-or-worse advisories');
+    } finally {
+      if (fs.existsSync(trace)) fs.rmSync(fs.readFileSync(trace, 'utf8'), { recursive: true, force: true });
+    }
   });
 });
 

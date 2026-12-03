@@ -28,9 +28,13 @@ permissions:
 
 jobs:
   mutation:
-    name: Sampled mutation (classic + blank)
+    name: Sampled mutation (${{ matrix.operator }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        operator: [classic, blank]
     steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
@@ -48,20 +52,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # The suite spawns dist/ binaries; without a build those tests fail for
-      # reasons that have nothing to do with the mutants.
-      - name: Build
-        run: npm run build
-
-      - name: Classic operator set
+      - name: Run sampled operator set
         env:
-          SAMPLE: ${{ inputs.sample || '12' }}
-          SEED: ${{ inputs.seed || github.run_number }}
-        run: node scripts/audit/mutation-sample.mjs
-
-      - name: Blank-out operator set (the C2 detector for src/)
-        env:
-          OPERATORS: blank
+          OPERATORS: ${{ matrix.operator }}
           SAMPLE: ${{ inputs.sample || '12' }}
           SEED: ${{ inputs.seed || github.run_number }}
         run: node scripts/audit/mutation-sample.mjs

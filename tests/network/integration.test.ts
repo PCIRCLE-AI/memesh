@@ -582,9 +582,10 @@ describe.skipIf(!supported || process.platform === 'win32')('two machines, relay
     const started = await startBridge(ctx);
     const folder = path.dirname(controlPath(ctx.dataDir));
     fs.chmodSync(folder, 0o000);
+    // The folder cannot be inspected while unreadable; keep the fault across a real heartbeat.
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     fs.chmodSync(folder, 0o700);
-    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    await expect.poll(() => fs.readFileSync(logPath(ctx.dataDir), 'utf8').includes('control_socket_readable_again'), { timeout: 5_000 }).toBe(true);
     expect(await probeBridge(ctx.dataDir)).toMatchObject({ kind: 'running', pid: started.pid, ready: true });
     const log = fs.readFileSync(logPath(ctx.dataDir), 'utf8');
     expect(log).toContain('control_socket_unreadable_retrying');

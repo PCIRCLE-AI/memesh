@@ -30,11 +30,10 @@ import { fileURLToPath } from 'node:url';
 import { buildIsolatedSuiteEnv } from '../lib/isolated-env.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'memesh-mutation-'));
-const COPY = path.join(WORK, 'tree');
-const HOME = path.join(WORK, 'home');
 const SAMPLE = Number(process.env.SAMPLE ?? 12);
 const SEED = Number(process.env.SEED ?? 20260804);
+const SHORT_TEST_TIMEOUT_MS = 900_000;
+const FULL_TEST_TIMEOUT_MS = 40 * 60 * 1_000;
 if (!Number.isInteger(SAMPLE) || SAMPLE < 1 || !Number.isInteger(SEED)) {
   // A NaN here used to make the sampling loop's `< SAMPLE` comparison false
   // forever: zero mutants, zero survivors, exit 0 — total misconfiguration
@@ -42,6 +41,8 @@ if (!Number.isInteger(SAMPLE) || SAMPLE < 1 || !Number.isInteger(SEED)) {
   console.error(`SAMPLE and SEED must be positive integers (got SAMPLE=${process.env.SAMPLE}, SEED=${process.env.SEED})`);
   process.exit(2);
 }
+const SOURCE_HEAD = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPO, encoding: 'utf8' }).trim();
+const SOURCE_DIRTY = execFileSync('git', ['status', '--porcelain'], { cwd: REPO, encoding: 'utf8' }) !== '';
 const OPERATOR_SET = process.env.OPERATORS ?? 'classic';
 
 /** Deterministic PRNG so a run can be reproduced and compared. */
@@ -76,6 +77,9 @@ if (!OPERATORS) {
   console.error(`unknown OPERATORS=${OPERATOR_SET}; valid: ${Object.keys(OPERATOR_SETS).join(', ')}`);
   process.exit(2);
 }
+const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'memesh-mutation-'));
+const COPY = path.join(WORK, 'tree');
+const HOME = path.join(WORK, 'home');
 
 function walk(dir, out = []) {
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -88,12 +92,57 @@ function walk(dir, out = []) {
 
 function fresh() {
   fs.rmSync(COPY, { recursive: true, force: true });
-  execFileSync('rsync', ['-a', '--exclude', 'node_modules', '--exclude', '.git',
-    '--exclude', 'coverage', REPO + '/', COPY + '/']);
+  // A private clone keeps git-visible tests meaningful and copies tracked files
+  // only, so local .remember state never becomes part of a mutation candidate.
+  execFileSync('git', ['clone', '--quiet', '--no-local', REPO, COPY]);
+  execFileSync('git', ['checkout', '--quiet', '--detach', SOURCE_HEAD], { cwd: COPY });
+  if (execFileSync('git', ['rev-parse', 'HEAD'], { cwd: COPY, encoding: 'utf8' }).trim() !== SOURCE_HEAD) {
+    throw new Error(`candidate did not resolve source HEAD ${SOURCE_HEAD}`);
+  }
+  execFileSync('git', ['config', 'user.name', 'MeMesh mutation audit'], { cwd: COPY });
+  execFileSync('git', ['config', 'user.email', 'mutation-audit@invalid'], { cwd: COPY });
   fs.symlinkSync(path.join(REPO, 'node_modules'), path.join(COPY, 'node_modules'));
 }
 
-const TEST_FILES = walk(path.join(REPO, 'tests')).filter(f => /\.(test|spec)\.tsx?$/.test(f));
+function resetCandidate(baseline) {
+  execFileSync('git', ['reset', '--hard', baseline], { cwd: COPY });
+  execFileSync('git', ['clean', '-fdx'], { cwd: COPY });
+  fs.symlinkSync(path.join(REPO, 'node_modules'), path.join(COPY, 'node_modules'));
+}
+
+function buildCandidate() {
+  try {
+    execFileSync('npm', ['run', 'build'], {
+      cwd: COPY, encoding: 'utf8',
+      env: buildIsolatedSuiteEnv(process.env, { runtimeHome: HOME }),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { ok: true };
+  } catch (error) {
+    if (typeof error.status !== 'number') throw new Error(`the build produced no verdict (${error.code ?? error.signal ?? 'unknown'}): ${error.message}`, { cause: error });
+    const detail = [error.stdout, error.stderr, error.message].filter(Boolean).map(String).join('\n').trim().slice(-2_000);
+    if (/error TS\d+:/i.test(detail)) return { ok: false, kind: 'typescript', detail };
+    throw new Error(`the candidate build failed outside TypeScript: ${detail}`, { cause: error });
+  }
+}
+
+/** Tests that inspect git must see the exact built candidate, not a dirty source edit. */
+function checkpoint(message) {
+  execFileSync('git', ['add', '--all'], { cwd: COPY });
+  execFileSync('git', ['commit', '--quiet', '--allow-empty', '-m', message], { cwd: COPY });
+  return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: COPY, encoding: 'utf8' }).trim();
+}
+
+function builtMutationKind() {
+  const changed = execFileSync('git', ['diff', '--name-only', 'HEAD'], { cwd: COPY, encoding: 'utf8' }).split('\n');
+  const dist = changed.filter(file => file.startsWith('dist/'));
+  if (!dist.length) return 'no_dist';
+  return dist.some(file => file.endsWith('.js')) ? 'runnable' : 'non_runnable_dist';
+}
+
+try {
+fresh();
+const TEST_FILES = walk(path.join(COPY, 'tests')).filter(f => /\.(test|spec)\.tsx?$/.test(f));
 const TEST_SRC = new Map(TEST_FILES.map(f => [f, fs.readFileSync(f, 'utf8')]));
 
 /** Test files that mention this module by path fragment or basename. UNDER-selects only. */
@@ -103,38 +152,56 @@ function selectTests(relSrc) {
   const hits = [];
   for (const [f, src] of TEST_SRC) {
     if (src.includes(noExt) || new RegExp(`[/'"\`]${base}(\\.js)?['"\`/]`).test(src)) {
-      hits.push(path.relative(REPO, f));
+      hits.push(path.relative(COPY, f));
     }
   }
   return hits;
 }
 
-function runVitest(files) {
+let reportNumber = 0;
+function runVitest(files, phase) {
+  const full = files.length === 0;
+  console.log(`# ${phase}: ${full ? 'full suite (limit 40m)' : `${files.length} selected test file(s) (limit 15m)`}`);
+  const report = path.join(WORK, `vitest-${++reportNumber}.json`);
+  fs.rmSync(report, { force: true });
+  let status;
   try {
-    execFileSync('npx', ['vitest', 'run', ...files], {
+    execFileSync(path.join(COPY, 'node_modules', '.bin', 'vitest'), ['run', '--bail=1', '--reporter=json', `--outputFile=${report}`, ...files], {
       cwd: COPY, encoding: 'utf8',
       env: buildIsolatedSuiteEnv(process.env, { runtimeHome: HOME }),
-      stdio: ['ignore', 'pipe', 'pipe'], timeout: 900_000,
+      stdio: ['ignore', 'pipe', 'pipe'], timeout: full ? FULL_TEST_TIMEOUT_MS : SHORT_TEST_TIMEOUT_MS,
     });
-    return 0;
+    status = 0;
   } catch (e) {
     // `status` is a NUMBER only when the child ran and exited. A timeout kill
-    // leaves status null; a missing npx leaves it undefined — and `?? 1` used
+    // leaves status null; a missing runner leaves it undefined — and `?? 1` used
     // to fold both into "the tests failed", which the callers read as KILLED.
     // A harness that never ran must crash the run, not grade the mutant.
     if (typeof e.status !== 'number') {
       throw new Error(`the test runner produced no verdict (${e.code ?? e.signal ?? 'unknown'}): ${e.message}`, { cause: e });
     }
-    return e.status;
+    status = e.status;
+  }
+  try {
+    const result = JSON.parse(fs.readFileSync(report, 'utf8'));
+    const failedAssertions = result.testResults?.flatMap((suite) => suite.assertionResults ?? []).filter((test) => test.status === 'failed') ?? [];
+    if (status === 0 && result.success === true) return 'passed';
+    if (failedAssertions.length > 0) return 'assertion_failed';
+    throw new Error(`the test runner exited ${status} without a failed assertion (failed suites: ${result.numFailedTestSuites ?? 'unknown'})`);
+  } catch (error) {
+    if (error instanceof SyntaxError || (error instanceof Error && error.message.startsWith('the test runner exited'))) throw error;
+    throw new Error(`the test runner did not write a usable machine report: ${error.message}`, { cause: error });
+  } finally {
+    fs.rmSync(report, { force: true });
   }
 }
 
 /* ---------------- build the candidate list ---------------- */
 
-const srcFiles = walk(path.join(REPO, 'src'));
+const srcFiles = walk(path.join(COPY, 'src'));
 const candidates = [];
 for (const abs of srcFiles) {
-  const rel = path.relative(REPO, abs);
+  const rel = path.relative(COPY, abs);
   const fileLines = fs.readFileSync(abs, 'utf8').split('\n');
   fileLines.forEach((line, i) => {
     const t = line.trim();
@@ -153,19 +220,30 @@ while (picked.length < SAMPLE && pool.length) {
 }
 
 console.log(`# operators=${OPERATOR_SET} candidates=${candidates.length} across ${srcFiles.length} src files`);
+console.log(`# source HEAD=${SOURCE_HEAD}${SOURCE_DIRTY ? ' (source worktree dirty; auditing committed HEAD only)' : ''}`);
 console.log(`# sampling ${picked.length} (seed ${SEED})\n`);
 if (candidates.length === 0 || picked.length === 0) {
   // Same rule the verification audit applies to itself: an empty candidate
   // set is what a broken harness looks like, not what a clean tree looks like.
   console.error('zero mutation candidates sampled — the operators matched nothing; that is a broken harness, not a perfect suite');
-  process.exit(2);
+  process.exitCode = 2;
+  throw new Error('zero mutation candidates sampled');
 }
 
 /* ---------------- run ---------------- */
 
-fresh();
+console.log('# baseline: build');
+const baselineBuild = buildCandidate();
+if (!baselineBuild.ok) throw new Error(`the unmutated candidate did not build: ${baselineBuild.detail}`);
+const baseline = checkpoint('mutation audit baseline');
+if (runVitest([], 'baseline') !== 'passed') {
+  throw new Error('the unmutated built candidate failed; no mutation can be graded as killed');
+}
+console.log(`# baseline passed (${baseline.slice(0, 12)})`);
 const results = [];
 for (const [n, m] of picked.entries()) {
+  const label = `${String(n + 1).padStart(3)}/${picked.length} ${m.rel}:${m.lineNo + 1} [${m.op.name}]`;
+  resetCandidate(baseline);
   const p = path.join(COPY, m.rel);
   const original = fs.readFileSync(p, 'utf8');
   const fileLines = original.split('\n');
@@ -176,34 +254,45 @@ for (const [n, m] of picked.entries()) {
   }
   fileLines[m.lineNo] = fileLines[m.lineNo].replace(m.op.find, m.op.to);
   fs.writeFileSync(p, fileLines.join('\n'));
+  // The suite may spawn dist/ binaries, so source-only mutation is not evidence.
+  console.log(`# ${label}: build`);
+  const built = buildCandidate();
+  if (!built.ok) {
+    results.push({ ...m, verdict: 'UNSCORED', how: 'TypeScript build failed', detail: built.detail });
+    console.log(`${String(n + 1).padStart(3)}/${picked.length}  UNSCORED ${m.rel}:${m.lineNo + 1} [${m.op.name}] (TypeScript build failed)`);
+    continue;
+  }
+  const artifact = builtMutationKind();
+  if (artifact !== 'runnable') {
+    results.push({ ...m, verdict: 'UNSCORED', how: artifact });
+    console.log(`${String(n + 1).padStart(3)}/${picked.length}  UNSCORED ${m.rel}:${m.lineNo + 1} [${m.op.name}] (${artifact})`);
+    continue;
+  }
+  checkpoint(`mutation ${n + 1}`);
 
   const selected = selectTests(m.rel);
   let verdict, how;
   if (selected.length === 0) {
-    verdict = runVitest([]) !== 0 ? 'KILLED' : 'SURVIVED';
+    verdict = runVitest([], `${label} full`) === 'assertion_failed' ? 'KILLED' : 'SURVIVED';
     how = 'full (no test mentions this module)';
   } else {
-    const code = runVitest(selected);
-    if (code !== 0) { verdict = 'KILLED'; how = `${selected.length} selected`; }
+    const outcome = runVitest(selected, `${label} selected`);
+    if (outcome === 'assertion_failed') { verdict = 'KILLED'; how = `${selected.length} selected`; }
     else {
       // Selection is a heuristic. Never report a survivor without the full suite.
-      verdict = runVitest([]) !== 0 ? 'KILLED' : 'SURVIVED';
+      verdict = runVitest([], `${label} full confirmation`) === 'assertion_failed' ? 'KILLED' : 'SURVIVED';
       how = verdict === 'KILLED' ? 'full (selection under-picked)' : 'full';
     }
   }
-  // String restore, never git checkout — and confirm the restore took.
-  fs.writeFileSync(p, original);
-  if (fs.readFileSync(p, 'utf8') !== original) throw new Error(`restore failed for ${m.rel}`);
   results.push({ ...m, verdict, how });
   console.log(`${String(n + 1).padStart(3)}/${picked.length}  ${verdict.padEnd(8)} ${m.rel}:${m.lineNo + 1} [${m.op.name}] (${how})`);
 }
 
-fs.rmSync(WORK, { recursive: true, force: true });
-
 const killed = results.filter(r => r.verdict === 'KILLED').length;
 const survived = results.filter(r => r.verdict === 'SURVIVED');
 const missed = results.filter(r => r.verdict === 'MISS').length;
-console.log(`\nkilled=${killed}  survived=${survived.length}  miss=${missed}  of ${results.length}`);
+const unscored = results.filter(r => r.verdict === 'UNSCORED');
+console.log(`\nkilled=${killed}  survived=${survived.length}  miss=${missed}  unscored=${unscored.length}  of ${results.length}`);
 if (killed + survived.length > 0) {
   console.log(`mutation score = ${((killed / (killed + survived.length)) * 100).toFixed(1)}% (N=${SAMPLE}, seed=${SEED}, operators=${OPERATOR_SET})`);
 }
@@ -211,4 +300,12 @@ if (survived.length) {
   console.log('\nSURVIVORS — shipped code no test protects (report these; do not re-roll):');
   for (const s of survived) console.log(`  ${s.rel}:${s.lineNo + 1} [${s.op.name}]`);
   process.exitCode = 1;
+}
+if (unscored.length) {
+  console.error('\nUNSCORED — no runnable candidate was tested:');
+  for (const s of unscored) console.error(`  ${s.rel}:${s.lineNo + 1} [${s.op.name}] (${s.how})${s.detail ? `: ${s.detail}` : ''}`);
+  process.exitCode = 2;
+}
+} finally {
+  fs.rmSync(WORK, { recursive: true, force: true });
 }

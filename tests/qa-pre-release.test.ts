@@ -215,14 +215,18 @@ describe('the plan', () => {
     // — if `verify:release` ever stopped calling it, this is where that
     // claim would go silently false.
     const scripts = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).scripts;
-    expect(scripts['verify:release']).toContain('check:entry-points-start');
+    expect(scripts['verify:artifact'].split(' && ')).toContain('npm run verify:release');
+    expect(scripts['verify:release'].split(' && ')).toContain('npm run verify:release:runtime');
+    expect(scripts['verify:release:runtime'].split(' && ')).toContain('npm run check:entry-points-start');
     expect(scripts['check:entry-points-start']).toContain('check-entry-points-start.mjs');
   });
 
   it('reaches the plugin hook cache/artifact integrity gate transitively', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
     expect(pkg.files).toContain('scripts/check-plugin-hook-artifact.mjs');
-    expect(pkg.scripts['verify:release']).toContain('check:plugin-hook-artifact');
+    expect(pkg.scripts['verify:artifact'].split(' && ')).toContain('npm run verify:release');
+    expect(pkg.scripts['verify:release'].split(' && ')).toContain('npm run verify:release:runtime');
+    expect(pkg.scripts['verify:release:runtime'].split(' && ')).toContain('npm run check:plugin-hook-artifact');
     expect(pkg.scripts['check:plugin-hook-artifact']).toContain('check-plugin-hook-artifact.mjs');
   });
 

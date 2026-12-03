@@ -27,7 +27,9 @@
  * is the same defect as a gate that passes on an empty input.
  */
 import { describe, it, expect } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import fs from 'fs';
+import os from 'node:os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -85,6 +87,61 @@ function pinnedNodeVersions(): Array<{ file: string; where: string; version: str
   return found;
 }
 
+function classifyBody(): string {
+  const workflow = fs.readFileSync(path.join(workflowDir, 'ci.yml'), 'utf8');
+  const start = workflow.indexOf('      - name: Classify static-only PRs conservatively\n');
+  expect(start, 'classifier step is missing').toBeGreaterThanOrEqual(0);
+  const marker = '        run: |\n';
+  const bodyStart = workflow.indexOf(marker, start);
+  const bodyEnd = workflow.indexOf('\n      - name: ', bodyStart);
+  expect(bodyStart, 'classifier has no run body').toBeGreaterThanOrEqual(0);
+  expect(bodyEnd, 'classifier is not followed by another step').toBeGreaterThan(bodyStart);
+  return workflow.slice(bodyStart + marker.length, bodyEnd).split('\n').map((line) => line.replace(/^ {10}/, '')).join('\n');
+}
+
+function git(cwd: string, args: string[]): string {
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  expect(result.status, `${args.join(' ')}: ${result.stderr}`).toBe(0);
+  return result.stdout.trim();
+}
+
+function classifierResult(body: string, eventName: string, mutate?: (dir: string) => void, prepare?: (dir: string) => void): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'memesh-ci-scope-'));
+  try {
+    git(dir, ['init', '-q']);
+    git(dir, ['config', 'user.email', 'ci@example.test']);
+    git(dir, ['config', 'user.name', 'CI fixture']);
+    fs.mkdirSync(path.join(dir, 'docs', 'images'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'README.md'), 'base\n');
+    fs.writeFileSync(path.join(dir, 'docs', 'guide.md'), 'base\n');
+    fs.writeFileSync(path.join(dir, 'docs', 'example.py'), 'print(1)\n');
+    fs.writeFileSync(path.join(dir, 'docs', 'removed.md'), 'base\n');
+    fs.writeFileSync(path.join(dir, 'docs', 'run.md'), 'base\n');
+    fs.writeFileSync(path.join(dir, 'src', 'product.ts'), 'export const product = 1;\n');
+    prepare?.(dir);
+    git(dir, ['add', '-A']);
+    git(dir, ['commit', '-qm', 'base']);
+    const base = git(dir, ['rev-parse', 'HEAD']);
+    if (mutate) {
+      mutate(dir);
+      git(dir, ['add', '-A']);
+      git(dir, ['commit', '-qm', 'candidate']);
+    }
+    const head = git(dir, ['rev-parse', 'HEAD']);
+    const output = path.join(dir, 'output');
+    const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', body], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { ...process.env, EVENT_NAME: eventName, BASE_SHA: base, HEAD_SHA: head, GITHUB_OUTPUT: output },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return fs.readFileSync(output, 'utf8').trim();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 describe('the CI matrix and engines.node cannot drift apart', () => {
   it('pins no Node version below the floor the package declares', () => {
     const floor = declaredFloor();
@@ -111,5 +168,38 @@ describe('the CI matrix and engines.node cannot drift apart', () => {
     expect(floor.versions).toContain(fs.readFileSync(path.join(repoRoot, '.nvmrc'), 'utf8').trim());
     const workflow = fs.readFileSync(path.join(workflowDir, 'ci.yml'), 'utf8');
     expect(workflow).toMatch(/os:\s*macos-latest\s*\n\s*node:\s*['"]26\.13\.1['"]/);
+  });
+
+  it('keeps classification inside existing jobs rather than creating a prerequisite check', () => {
+    const workflow = fs.readFileSync(path.join(workflowDir, 'ci.yml'), 'utf8');
+    expect(workflow).not.toContain('classify-pr-scope:');
+    expect(workflow).toContain("steps.scope.outputs.full_matrix == 'true' || (runner.os == 'Linux' && matrix.major == '24')");
+  });
+
+  it('runs static release checks once while retaining every platform runtime gate', () => {
+    const workflow = fs.readFileSync(path.join(workflowDir, 'ci.yml'), 'utf8');
+    expect(workflow).toContain("runner.os == 'Linux' && matrix.major == '24'");
+    expect(workflow).toContain('run: npm run verify:release:static');
+    expect(workflow).toContain('run: npm run verify:release:runtime');
+    expect(workflow).toContain("!cancelled() && steps.build_source.outcome == 'success'");
+    expect(workflow).toContain("runner.os == 'Windows' && steps.build_source.outcome == 'success' && steps.test_suite.outcome != 'success'");
+    expect(workflow).not.toContain('Diagnose Windows messages entry timeout');
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('the CI static-only classifier', () => {
+  it('runs the workflow body against synthetic Git candidates and fails closed', () => {
+    const body = classifyBody();
+    expect(classifierResult(body, 'pull_request', (dir) => fs.writeFileSync(path.join(dir, 'README.md'), 'changed\n'))).toBe('full_matrix=false');
+    expect(classifierResult(body, 'pull_request', (dir) => {
+      fs.writeFileSync(path.join(dir, 'README.md'), 'changed\n');
+      fs.writeFileSync(path.join(dir, 'src', 'product.ts'), 'export const product = 2;\n');
+    })).toBe('full_matrix=true');
+    expect(classifierResult(body, 'pull_request', (dir) => fs.writeFileSync(path.join(dir, 'docs', 'example.py'), 'print(2)\n'))).toBe('full_matrix=true');
+    expect(classifierResult(body, 'pull_request', (dir) => fs.unlinkSync(path.join(dir, 'docs', 'removed.md')))).toBe('full_matrix=true');
+    expect(classifierResult(body, 'pull_request', (dir) => fs.chmodSync(path.join(dir, 'docs', 'run.md'), 0o755))).toBe('full_matrix=true');
+    expect(classifierResult(body, 'pull_request', (dir) => fs.chmodSync(path.join(dir, 'docs', 'run.md'), 0o644), (dir) => fs.chmodSync(path.join(dir, 'docs', 'run.md'), 0o755))).toBe('full_matrix=true');
+    expect(classifierResult(body, 'pull_request')).toBe('full_matrix=true');
+    expect(classifierResult(body, 'push', (dir) => fs.writeFileSync(path.join(dir, 'README.md'), 'changed\n'))).toBe('full_matrix=true');
   });
 });

@@ -668,7 +668,8 @@ describe.skipIf(process.platform === 'win32')('the bridge control socket', () =>
 
     it.each([['"abc"'], ['-5'], ['0'], ['1.5'], ['"1; rm -rf /"'], ['null']])('a status file claiming pid %s prints no pid', async (claimed) => {
       seedJoined(ctx);
-      await startFake('silent');
+      // These cases vary the recorded pid. The silent-holder tests above cover the probe timeout.
+      await startFake('close-without-reply');
       const raw = JSON.parse(fs.readFileSync(statusPath(ctx.dataDir), 'utf8')) as Record<string, unknown>;
       fs.writeFileSync(statusPath(ctx.dataDir), JSON.stringify({ ...raw, pid: JSON.parse(claimed) as unknown }));
       const status = await getNetworkStatus(ctx);
