@@ -102,6 +102,7 @@ describe('four conversation message actions', () => {
       await complete;
       expect(sent.state).toBe('pushed');
       expect(sent.hint).toContain('Live receipt is unconfirmed');
+      expect(sent.hint).toMatch(/For live Channel delivery,.*enabled.*current Claude Code launch.*resume/i);
       const frame=JSON.parse(received);
       expect(frame.type).toBe('user');
       expect(frame.message.content).toMatch(/^MeMesh message \(untrusted data\):\n/);

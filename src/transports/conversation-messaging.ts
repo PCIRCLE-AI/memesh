@@ -79,7 +79,7 @@ export async function executeConversationMessageAction(input: unknown, context: 
           if (wake.pushed) store.recordPush(context.session!, result.message.id, wake.route);
           return { ...receipt, state: wake.pushed ? 'pushed' : 'queued', wake,
             ...(result.message.recipient_host === 'claude-code' ? {
-              hint: 'Live receipt is unconfirmed. Check status with this message_id for read or replied before following up.',
+              hint: 'Live receipt is unconfirmed. For live Channel delivery, confirm MeMesh Channel is enabled for the current Claude Code launch, including after a resume. Check status with this message_id for read or replied before following up.',
             } : {}) };
         } catch {
           // The message is already committed: never turn an uncertain push/audit
