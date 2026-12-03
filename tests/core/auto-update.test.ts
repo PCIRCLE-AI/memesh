@@ -3076,6 +3076,50 @@ describe('the dependency tree is pinned by the release, and installed without ru
     expect(state).toMatchObject({ from: '4.12.0', to: '4.13.0' });
   });
 
+  it('compares a rollback with the version actually installed, not the older runner version', async () => {
+    const w = fakeWorld({ pinResult: { status: 1, stdout: '', stderr: 'npm error code EINTEGRITY' } });
+    const installedDir = path.join(path.dirname(w.deps.dbPath), 'global-root', '@pcircle', 'memesh');
+    // A runner that survived an earlier update can be older than the package it starts updating.
+    w.deps.currentVersion = '4.11.0';
+    expect(await runAutoUpdate(w.deps)).toMatchObject({ outcome: 'failed', reason: AUTO_UPDATE_REASONS.dependencyPinFailed });
+    expect(JSON.parse(fs.readFileSync(path.join(installedDir, 'package.json'), 'utf8')).version).toBe('4.12.0');
+    expect(readAutoUpdateState(w.a.dir)?.detail).toContain('previous version was put back');
+  });
+
+  it('does not claim rollback succeeded when the restored directory cannot be read back', async () => {
+    const w = fakeWorld({ pinResult: { status: 1, stdout: '', stderr: 'npm error code EINTEGRITY' } });
+    const real = w.deps.exec;
+    const installedDir = path.join(path.dirname(w.deps.dbPath), 'global-root', '@pcircle', 'memesh');
+    w.deps.exec = (cmd, args, opts) => {
+      if (cmd === 'npm' && args[0] === 'ci' && opts?.cwd === installedDir) {
+        fs.rmSync(path.join(path.dirname(installedDir), `memesh.rollback-${process.pid}`, 'package.json'));
+      }
+      return real(cmd, args, opts);
+    };
+    w.deps.exec = logicalNpmEntry(w.deps.exec);
+    expect(await runAutoUpdate(w.deps)).toMatchObject({ outcome: 'failed', reason: AUTO_UPDATE_REASONS.installNotUndone });
+    expect(readAutoUpdateState(w.a.dir)?.detail).toMatch(/rollback: .*ENOENT/);
+    expect(fs.readFileSync(path.join(installedDir, 'WORKS'), 'utf8')).toBe('the old version');
+    const incomplete = fs.readdirSync(path.dirname(installedDir)).find((name) => name.startsWith('memesh.incomplete-'));
+    expect(incomplete).toBeDefined();
+    expect(fs.readFileSync(path.join(path.dirname(installedDir), incomplete!, 'NEW'), 'utf8')).toContain('the new version');
+  });
+
+  it('does not claim a previous version was restored when there was no install before npm ran', async () => {
+    const w = fakeWorld({ pinResult: { status: 1, stdout: '', stderr: 'npm error code EINTEGRITY' } });
+    const real = w.deps.exec;
+    const globalRoot = path.join(path.dirname(w.deps.dbPath), 'global-root');
+    const installedDir = path.join(globalRoot, '@pcircle', 'memesh');
+    w.deps.exec = (cmd, args, opts) => {
+      if (cmd === 'npm' && args[0] === 'root' && args[1] === '-g') return { status: 0, stdout: `${globalRoot}\n`, stderr: '' };
+      return real(cmd, args, opts);
+    };
+    w.deps.exec = logicalNpmEntry(w.deps.exec);
+    expect(await runAutoUpdate(w.deps)).toMatchObject({ outcome: 'failed', reason: AUTO_UPDATE_REASONS.installFailed });
+    expect(readAutoUpdateState(w.a.dir)?.detail).not.toContain('previous version was put back');
+    expect(fs.existsSync(installedDir)).toBe(false);
+  });
+
   it.each([
     ['the registry answers 500', { status: 1, stdout: '', stderr: 'npm error code E500' }],
     ['the download hangs and the step is killed', { status: null, stdout: '', stderr: '' }],
