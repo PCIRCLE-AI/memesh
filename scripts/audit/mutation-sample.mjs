@@ -51,6 +51,10 @@ function rng(seed) {
   return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
 }
 
+function drawFromPool(pool, random) {
+  return pool.splice(Math.floor(random() * pool.length), 1)[0];
+}
+
 const OPERATOR_SETS = {
   // Behaviour-flip operators: each changes an observable outcome if reached.
   classic: [
@@ -122,6 +126,9 @@ function buildCandidate() {
     });
     return { ok: true };
   } catch (error) {
+    if (error.code === 'ETIMEDOUT' || error.signal || error.killed) {
+      throw new Error(`the candidate build timed out or was killed (${error.code ?? error.signal ?? 'unknown'}): ${error.message}`, { cause: error });
+    }
     if (typeof error.status !== 'number') throw new Error(`the build produced no verdict (${error.code ?? error.signal ?? 'unknown'}): ${error.message}`, { cause: error });
     const detail = [error.stdout, error.stderr, error.message].filter(Boolean).map(String).join('\n').trim().slice(-2_000);
     if (/error TS\d+:/i.test(detail)) return { ok: false, kind: 'typescript', detail };
@@ -219,7 +226,7 @@ const rand = rng(SEED);
 const picked = [];
 const pool = candidates.slice();
 while (picked.length < SAMPLE && pool.length) {
-  picked.push(pool.splice(Math.floor(rand() * pool.length), 1)[0]);
+  picked.push(drawFromPool(pool, rand));
 }
 
 console.log(`# operators=${OPERATOR_SET} candidates=${candidates.length} across ${srcFiles.length} src files`);
@@ -244,16 +251,16 @@ if (runVitest([], 'baseline') !== 'passed') {
 }
 console.log(`# baseline passed (${baseline.slice(0, 12)})`);
 const results = [];
-for (const [n, m] of picked.entries()) {
-  const label = `${String(n + 1).padStart(3)}/${picked.length} ${m.rel}:${m.lineNo + 1} [${m.op.name}]`;
+function runMutation(m, n, total, origin) {
+  const label = `${String(n).padStart(3)}/${total} ${m.rel}:${m.lineNo + 1} [${m.op.name}]`;
   resetCandidate(baseline);
   const p = path.join(COPY, m.rel);
   const original = fs.readFileSync(p, 'utf8');
   const fileLines = original.split('\n');
   if (!fileLines[m.lineNo] || !fileLines[m.lineNo].includes(m.op.find)) {
-    results.push({ ...m, verdict: 'MISS' });
-    console.log(`${String(n + 1).padStart(3)}/${picked.length}  MISS     ${m.rel}:${m.lineNo + 1} [${m.op.name}]`);
-    continue;
+    const result = { ...m, origin, verdict: 'MISS' };
+    console.log(`${String(n).padStart(3)}/${total}  ${origin.padEnd(11)} MISS     ${m.rel}:${m.lineNo + 1} [${m.op.name}]`);
+    return result;
   }
   fileLines[m.lineNo] = fileLines[m.lineNo].replace(m.op.find, m.op.to);
   fs.writeFileSync(p, fileLines.join('\n'));
@@ -261,17 +268,17 @@ for (const [n, m] of picked.entries()) {
   console.log(`# ${label}: build`);
   const built = buildCandidate();
   if (!built.ok) {
-    results.push({ ...m, verdict: 'UNSCORED', how: 'TypeScript build failed', detail: built.detail });
-    console.log(`${String(n + 1).padStart(3)}/${picked.length}  UNSCORED ${m.rel}:${m.lineNo + 1} [${m.op.name}] (TypeScript build failed)`);
-    continue;
+    const result = { ...m, origin, verdict: 'COMPILER_REJECTED', how: 'TypeScript build failed', detail: built.detail };
+    console.log(`${String(n).padStart(3)}/${total}  ${origin.padEnd(11)} COMPILER_REJECTED ${m.rel}:${m.lineNo + 1} [${m.op.name}]`);
+    return result;
   }
   const artifact = builtMutationKind();
   if (artifact !== 'runnable') {
-    results.push({ ...m, verdict: 'UNSCORED', how: artifact });
-    console.log(`${String(n + 1).padStart(3)}/${picked.length}  UNSCORED ${m.rel}:${m.lineNo + 1} [${m.op.name}] (${artifact})`);
-    continue;
+    const result = { ...m, origin, verdict: 'UNSCORED', how: artifact };
+    console.log(`${String(n).padStart(3)}/${total}  ${origin.padEnd(11)} UNSCORED ${m.rel}:${m.lineNo + 1} [${m.op.name}] (${artifact})`);
+    return result;
   }
-  checkpoint(`mutation ${n + 1}`);
+  checkpoint(`mutation ${n}`);
 
   const selected = selectTests(m.rel);
   let verdict, how;
@@ -287,15 +294,33 @@ for (const [n, m] of picked.entries()) {
       how = verdict === 'KILLED' ? 'full (selection under-picked)' : 'full';
     }
   }
-  results.push({ ...m, verdict, how });
-  console.log(`${String(n + 1).padStart(3)}/${picked.length}  ${verdict.padEnd(8)} ${m.rel}:${m.lineNo + 1} [${m.op.name}] (${how})`);
+  const result = { ...m, origin, verdict, how };
+  console.log(`${String(n).padStart(3)}/${total}  ${origin.padEnd(11)} ${verdict.padEnd(8)} ${m.rel}:${m.lineNo + 1} [${m.op.name}] (${how})`);
+  return result;
+}
+
+// The first SAMPLE draws are fixed. Only a TypeScript-rejected mutation adds
+// its next no-replacement draw; misses and other failures stay visible and
+// fail the audit instead of being quietly replaced.
+const work = picked.map(m => ({ m, origin: 'initial' }));
+let supplementalTried = 0;
+for (let n = 0; n < work.length; n++) {
+  const job = work[n];
+  const result = runMutation(job.m, n + 1, job.origin === 'initial' ? SAMPLE : SAMPLE + SAMPLE, job.origin);
+  results.push(result);
+  if (result.verdict === 'COMPILER_REJECTED' && supplementalTried < SAMPLE && pool.length) {
+    work.push({ m: drawFromPool(pool, rand), origin: 'supplement' });
+    supplementalTried += 1;
+  }
 }
 
 const killed = results.filter(r => r.verdict === 'KILLED').length;
 const survived = results.filter(r => r.verdict === 'SURVIVED');
 const missed = results.filter(r => r.verdict === 'MISS').length;
 const unscored = results.filter(r => r.verdict === 'UNSCORED');
-console.log(`\nkilled=${killed}  survived=${survived.length}  miss=${missed}  unscored=${unscored.length}  of ${results.length}`);
+const compilerRejected = results.filter(r => r.verdict === 'COMPILER_REJECTED');
+const scored = killed + survived.length;
+console.log(`\nrequested=${SAMPLE}  scored=${scored}  compiler_rejected=${compilerRejected.length}  supplemented=${supplementalTried}  killed=${killed}  survived=${survived.length}  miss=${missed}  unscored=${unscored.length}  attempted=${results.length}`);
 if (killed + survived.length > 0) {
   console.log(`mutation score = ${((killed / (killed + survived.length)) * 100).toFixed(1)}% (N=${SAMPLE}, seed=${SEED}, operators=${OPERATOR_SET})`);
 }
@@ -307,6 +332,18 @@ if (survived.length) {
 if (unscored.length) {
   console.error('\nUNSCORED — no runnable candidate was tested:');
   for (const s of unscored) console.error(`  ${s.rel}:${s.lineNo + 1} [${s.op.name}] (${s.how})${s.detail ? `: ${s.detail}` : ''}`);
+  process.exitCode = 2;
+}
+if (compilerRejected.length) {
+  console.error('\nCOMPILER_REJECTED — recorded, then replaced only by later deterministic positions:');
+  for (const s of compilerRejected) console.error(`  ${s.origin} ${s.rel}:${s.lineNo + 1} [${s.op.name}]\n${s.detail}`);
+}
+if (missed) {
+  console.error(`\nMISS — ${missed} selected mutation(s) no longer applied; the sampled run is not complete.`);
+  process.exitCode = 2;
+}
+if (scored < SAMPLE) {
+  console.error(`\nINSUFFICIENT SCORED MUTANTS — requested ${SAMPLE}, scored ${scored}; compiler rejections only receive at most ${SAMPLE} later deterministic positions.`);
   process.exitCode = 2;
 }
 } finally {
