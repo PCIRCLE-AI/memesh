@@ -57,7 +57,9 @@ describe('CLI first-use update notice (#308: any entry point)', () => {
       const [command, args, options] = JSON.parse(fs.readFileSync(trace, 'utf8')) as [string, string[], { cwd?: string }];
       expect(command).toBe(process.execPath);
       expect(args.slice(-2)).toEqual([pathToFileURL(path.join(repoRoot, 'dist/core/version-check.js')).href, CURRENT_VERSION]);
-      expect(options.cwd).toBe(dir);
+      // The detached refresh must not keep either the package or this data
+      // directory open while the caller/test replaces or removes it.
+      expect(options.cwd).toBe(path.parse(process.execPath).root);
       fs.unlinkSync(trace);
       const second = spawnSync(process.execPath, [CLI, 'recall', 'anything', '--json'], { env, encoding: 'utf8', timeout: 10000 });
       expect(second.status, second.stderr).toBe(0);

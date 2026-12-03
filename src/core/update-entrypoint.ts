@@ -215,16 +215,11 @@ function spawnCacheRefresh(dir: string, currentVersion: string, now: Date): bool
       return false; // a sibling won the claim
     }
     const refresh = 'const { getUpdateCheck } = await import(process.argv[1]); await getUpdateCheck(process.argv[2], { preferFresh: true });';
-    // Keep the helper in the same resolved directory as its cache. In
-    // particular, do not inherit an MCP server's cwd: a direct server launch
-    // can use the installed package directory, which Windows then refuses to
-    // replace while the detached helper is still looking up npm.
-    const refreshDir = path.resolve(dir);
+    // A Windows child holds its cwd open. The volume root lets both the
+    // package and the user's data directory be replaced during a refresh.
     const child = spawn(process.execPath, ['--input-type=module', '--eval', refresh, helperUrl.href, currentVersion], {
-      cwd: refreshDir, detached: true, stdio: 'ignore',
-      // A relative MEMESH_DIR must keep naming the same cache after changing
-      // cwd. The helper needs no other path from its parent process.
-      env: { ...process.env, MEMESH_DIR: refreshDir }, windowsHide: true,
+      cwd: path.parse(process.execPath).root, detached: true, stdio: 'ignore',
+      env: { ...process.env, MEMESH_DIR: path.resolve(dir) }, windowsHide: true,
     });
     child.once('error', failed);
     child.unref();

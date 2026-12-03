@@ -11,7 +11,7 @@ import { readStatus } from '../../src/network/bridge-state.js';
 import { probeBridge } from '../../src/network/control-socket.js';
 import { exchangeRosterStream } from '../../src/network/frames.js';
 import { MEMBERSHIP_ALPN, NET_ALPN, networkMetadataPath } from '../../src/network/types.js';
-import { parseMembershipAck } from '../../src/network/membership.js';
+import { leaveWithConfirmation, MembershipReplyMissed, parseMembershipAck } from '../../src/network/membership.js';
 import { buildIsolatedRuntimeEnv } from '../../scripts/lib/isolated-env.mjs';
 
 it('real management lost ACK is idempotent and NET/2 counts only proven nonmembership', async () => {
@@ -50,14 +50,36 @@ it('real management lost ACK is idempotent and NET/2 counts only proven nonmembe
         try { connection.close(0n, toBytes('test done')); } catch (error) { errors.push(error); }
       }
     };
-    const request = { version: 1, op: 'leave-self', network_id: roster.network_id };
-    const lost = await open();
-    await lost.stream.send.writeAll(toBytes(JSON.stringify(request))); await lost.stream.send.finish();
-    await expect.poll(() => JSON.parse(readConfig(db)!.roster_json).version, { timeout: 5000 }).toBe(2);
-    // Sender never reads the ACK; durable owner update must survive its disconnect.
-    lost.connection.close(0n, toBytes('synthetic lost ACK'));
+    const request = { version: 1, op: 'leave-self' as const, network_id: roster.network_id };
+    const original = new Error('local leave confirmation was not read');
+    const peerConfig = { network_id: roster.network_id, owner_id: owner.machineId, machine_id: peer.machineId, machine_name: 'beta', person: 'synthetic', relay_url: 'off', roster_json: signed.roster_json, roster_signature: signed.signature };
+    const operations: string[] = [];
+    await expect(leaveWithConfirmation(peerConfig, async op => {
+      operations.push(op);
+      if (op === 'self-status') return call({ ...request, op });
+      const lost = await open();
+      await lost.stream.send.writeAll(toBytes(JSON.stringify(request))); await lost.stream.send.finish();
+      await expect.poll(() => JSON.parse(readConfig(db)!.roster_json).version, { timeout: 5000 }).toBe(2);
+      // The local send finished; deliberately do not read the owner's ACK.
+      lost.connection.close(0n, toBytes('synthetic lost ACK'));
+      throw new MembershipReplyMissed(original);
+    })).resolves.toEqual({ version: 1, network_id: roster.network_id, roster_version: 2, member: false });
+    expect(operations).toEqual(['leave-self', 'self-status']);
+    await expect(leaveWithConfirmation(peerConfig, async op => {
+      if (op === 'leave-self') throw new MembershipReplyMissed(original);
+      return { version: 1, network_id: roster.network_id, roster_version: 2, member: true };
+    })).rejects.toBe(original);
+    const newer = readConfig(db)!;
+    const peerAtVersionTwo = { ...newer, machine_id: peer.machineId, machine_name: 'beta' };
+    await expect(leaveWithConfirmation(peerAtVersionTwo, async op => {
+      if (op === 'leave-self') throw new MembershipReplyMissed(original);
+      return { version: 1, network_id: roster.network_id, roster_version: 1, member: false };
+    })).rejects.toBe(original);
+    await expect(leaveWithConfirmation(peerConfig, async op => {
+      if (op === 'leave-self') throw new MembershipReplyMissed(original);
+      throw new Error('owner unavailable');
+    })).rejects.toBe(original);
     expect(await call(request)).toEqual({ version: 1, network_id: roster.network_id, roster_version: 2, member: false });
-    expect(await call({ ...request, op: 'self-status' })).toEqual({ version: 1, network_id: roster.network_id, roster_version: 2, member: false });
     await expect(call({ ...request, victim: owner.machineId })).rejects.not.toThrow(/timed out/);
     await expect(call({ ...request, network_id: 'd'.repeat(32) })).rejects.not.toThrow(/timed out/);
     await expect(call({ ...request, op: 'roster', roster: signed })).rejects.not.toThrow(/timed out/);
