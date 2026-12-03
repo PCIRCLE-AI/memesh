@@ -127,6 +127,41 @@ jobs:
           # guess about how `fetch-tags` behaves at depth 1.
           fetch-depth: 0
 
+      - name: Classify static-only PRs conservatively
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          full_matrix=true
+          if [ "$EVENT_NAME" = pull_request ]; then
+            merge_base=$(git merge-base "$BASE_SHA" "$HEAD_SHA") || exit 1
+            changed=$(mktemp)
+            if ! git diff --raw -z --no-renames "$merge_base" HEAD > "$changed"; then
+              rm -f "$changed"
+              exit 1
+            fi
+            any=false
+            static_only=true
+            while IFS= read -r -d '' raw && IFS= read -r -d '' file; do
+              any=true
+              set -- $raw
+              old_mode=${1#:}
+              new_mode=$2
+              case "$file" in
+                *$'\n'*|*$'\r'*) static_only=false; break ;;
+                .github/ISSUE_TEMPLATE/*.yml|.github/pull_request_template.md|README.md|README.vi.md|README.zh-TW.md|CHANGELOG.md|docs/*.md|docs/images/*.png|docs/images/*.svg) ;;
+                *) static_only=false; break ;;
+              esac
+              if [ "$old_mode" != 100644 ] || [ "$new_mode" != 100644 ]; then static_only=false; break; fi
+            done < "$changed"
+            rm -f "$changed"
+            if [ "$any" = true ] && [ "$static_only" = true ]; then full_matrix=false; fi
+          fi
+          echo "full_matrix=$full_matrix" >> "$GITHUB_OUTPUT"
+
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -147,34 +182,45 @@ jobs:
           TMP: ${{ runner.temp }}
         run: npm run test:packaged:upgrade
 
-      - name: Release gates (the same ones the publish path runs)
-        id: release_gates
-        # `npm run verify:release`, not a hand-listed copy of what it contains.
-        #
-        # This used to enumerate typecheck + version coherence + mirror drift as
-        # separate steps here, while `verify:release` — which publish-npm.yml
-        # and `prepublishOnly` both call — held those PLUS the consumer-tree
-        # dependency audit. The two lists drifted, and the missing one was the
-        # audit, so `npm pack` -> install -> `npm audit` never ran on Windows at
-        # all. That is where `execFileSync('npm')` failing with ENOENT (and then
-        # `npm.cmd` with EINVAL) hid: the script could not run on Windows and
-        # nothing on Windows ran the script.
-        #
-        # One name, so the matrix cannot enforce something different from the
-        # publish path again. Must come after Build — the mirror gate diffs what
-        # the build regenerates.
-        #
-        # Its first command is `npm run lint` (zero warnings), so lint is not a
-        # separate step: that ran the same script twice in every leg.
-        run: npm run verify:release
+      - name: Release static gate
+        # Source and documentation checks are deterministic for this tree.
+        if: ${{ runner.os == 'Linux' && matrix.major == '24' }}
+        run: npm run verify:release:static
 
-      - name: Diagnose Windows messages entry timeout
-        if: ${{ failure() && runner.os == 'Windows' && steps.release_gates.outcome == 'failure' }}
-        timeout-minutes: 2
-        run: node scripts/diagnose-windows-messages-entry.mjs
+      - name: Release runtime gate
+        # Keep each supported OS/Node's packaged consumer, dependency audit,
+        # entrypoint and plugin-artifact boundary; this script is also part of
+        # the complete release command used by publish.
+        if: ${{ !cancelled() && steps.build_source.outcome == 'success' }}
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: npm run verify:release:runtime
+
+      - name: Run tests${{ matrix.coverage && ' with the coverage floor' || '' }}
+        id: test_suite
+        # Only an explicit static-only PR may avoid redundant cross-platform
+        # suite runs. main, manual, empty, renamed, and unclassified changes
+        # keep the complete matrix; one Linux 24 coverage run remains even for
+        # the static-only allowlist.
+        if: ${{ steps.scope.outputs.full_matrix == 'true' || (runner.os == 'Linux' && matrix.major == '24') }}
+        # Temp folders on the runner's own temp disk. On Windows, TEMP points
+        # at C:\Users\runneradmin\AppData\Local\Temp, on the OS disk, while
+        # the workspace and runner.temp are on D:. The suite creates a temp
+        # folder and a SQLite database per test, and there the Windows legs
+        # spent 1556 s of test time against 373 s on ubuntu (run 36757693602).
+        # On ubuntu and macOS Node reads TMPDIR first; where that is unset,
+        # temp moves to runner.temp too, on the workspace's disk (harmless).
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: ${{ matrix.coverage && 'npm run test:coverage' || 'npm test -- --run' }}
 
       - name: Windows native boundaries
-        if: ${{ !cancelled() && runner.os == 'Windows' && steps.build_source.outcome == 'success' }}
+        # The full suite already covers these four native cases. If it did not
+        # run or failed before proving them, rerun the focused boundaries on
+        # both supported Windows lines regardless of another gate's failure.
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.build_source.outcome == 'success' && steps.test_suite.outcome != 'success' }}
         env:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
@@ -189,19 +235,6 @@ jobs:
           node scripts/run-tests-isolated.mjs tests/network/conversation-courier.test.ts --testNamePattern CLI.copy.remains.queued
           if ($LASTEXITCODE -ne 0) { $nativeFailed = $true }
           if ($nativeFailed) { exit 1 }
-
-      - name: Run tests${{ matrix.coverage && ' with the coverage floor' || '' }}
-        # Temp folders on the runner's own temp disk. On Windows, TEMP points
-        # at C:\Users\runneradmin\AppData\Local\Temp, on the OS disk, while
-        # the workspace and runner.temp are on D:. The suite creates a temp
-        # folder and a SQLite database per test, and there the Windows legs
-        # spent 1556 s of test time against 373 s on ubuntu (run 36757693602).
-        # On ubuntu and macOS Node reads TMPDIR first; where that is unset,
-        # temp moves to runner.temp too, on the workspace's disk (harmless).
-        env:
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
-        run: ${{ matrix.coverage && 'npm run test:coverage' || 'npm test -- --run' }}
 
       - name: Doctor (manifest + hooks integrity gate)
         # Must run AFTER the explicit build so
@@ -295,8 +328,8 @@ jobs:
   release-verify:
     name: Release Verification Gate
     runs-on: ubuntu-latest
-    # --skip-suite: every Build & Test leg already runs typecheck (inside
-    # verify:release) and the full suite, so this gate runs only the build and
+    # --skip-suite: CI separately runs the release static gate, platform runtime
+    # boundaries and the applicable suite, so this gate runs only the build and
     # the CLI checks: doctor under a throwaway HOME with no check at fail, the
     # install-hooks dry run, the feedback URL and the demo seed. The 40-minute
     # cap is kept from when it ran the suite too (run 33299144173 reached the
@@ -323,8 +356,8 @@ jobs:
 
   # `node scripts/verify.mjs --journeys` runs the journey steps of
   # `npm run verify` — build and the packaged smoke — and
-  # logs the git tree hash it verified. verify:release and the suite are not
-  # repeated here: every Build & Test leg runs them, one on this OS and Node.
+  # logs the git tree hash it verified. The matrix separately runs the release
+  # gates and applicable suite, so this job does not duplicate them here.
   #
   # A receipt quoted in a PR (.verify/receipt.json, bound to that
   # hash) can therefore be compared with what CI saw for the same tree; a

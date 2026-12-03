@@ -56,9 +56,13 @@ describe('Windows permissions bridge', () => {
     expect(exec).toHaveBeenCalledTimes(1);
   });
 
-  it('reports the failed ACL phase and file role without printing the subprocess text', () => {
+  it.each([
+    [-2147024894, ' (-2147024894)'],
+    [2147483648, ''],
+    [1.5, ''],
+  ] as const)('reports only valid Windows error codes in the public ACL diagnostic (%s)', (hresult, suffix) => {
     vi.stubEnv('SystemRoot', 'C:\\Windows');
-    const outcome = { ok: false, phase: 'file-acl', role: 'wal', type: 'FileNotFoundException', hresult: -2147024894 };
+    const outcome = { ok: false, phase: 'file-acl', role: 'wal', type: 'FileNotFoundException', hresult };
     const exec = vi.spyOn(childProcess, 'execFileSync').mockImplementation(() => {
       throw Object.assign(new Error('private runner detail'), {
         stdout: JSON.stringify({ ...outcome, path: 'private operand' }), stderr: 'private diagnostic', status: 1,
@@ -67,7 +71,7 @@ describe('Windows permissions bridge', () => {
     let error: unknown;
     try { makeWindowsPathsPrivate([directory()]); } catch (cause) { error = cause; }
     expect(error).toMatchObject({ code: 'MEMESH_PRIVATE_PATH' });
-    expect(String(error)).toContain('file-acl/wal: FileNotFoundException (-2147024894)');
+    expect(String(error)).toContain(`file-acl/wal: FileNotFoundException${suffix}.`);
     expect(String(error)).not.toContain('private runner detail');
     expect(String(error)).not.toContain('private operand');
     expect(String(error)).not.toContain('private diagnostic');

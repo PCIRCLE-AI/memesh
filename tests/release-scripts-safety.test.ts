@@ -235,18 +235,27 @@ describe('Feature: release scripts never edit the real ~/.memesh', () => {
     // never runs cannot fail, which is the same defect as a gate that cannot
     // fail when it runs — and this repository has now found four of those.
     const pkg = JSON.parse(read('package.json'));
-    expect(pkg.scripts['verify:release']).toContain('node scripts/check-doc-claims.mjs');
+    expect(pkg.scripts['verify:release']).toBe('npm run verify:release:static && npm run verify:release:runtime');
+    expect(pkg.scripts['verify:release:static']).toContain('node scripts/check-doc-claims.mjs');
   });
 
   it('wires the deterministic message release/install sync gate', () => {
     const pkg = JSON.parse(read('package.json'));
-    expect(pkg.scripts['verify:release']).toContain('node scripts/check-agent-message-sync.mjs');
+    expect(pkg.scripts['verify:release:static']).toContain('node scripts/check-agent-message-sync.mjs');
     const gate = read('scripts/check-agent-message-sync.mjs');
     expect(gate).toContain("['discover', 'send', 'read', 'status']");
     expect(gate).toContain('CLI command');
     expect(gate).toContain('mapped to action');
     expect(gate).toContain('dist/transports/conversation-messaging.js');
     expect(gate).toContain('dist/core/conversation-messages.js');
+  });
+
+  it('splits the existing release gate without adding packaged or parity work', () => {
+    const pkg = JSON.parse(read('package.json')) as { scripts: Record<string, string> };
+    expect(pkg.scripts['test:surface-parity']).toBe('vitest run tests/readme-tool-parity.test.ts tests/codemap-parity.test.ts tests/core/schema-export.test.ts && node scripts/check-version-coherence.mjs && node scripts/check-generated-mirror.mjs && npm run test:packaged');
+    expect(pkg.scripts['verify:release:static']).toBe('npm run lint && npm run typecheck && node --test scripts/lib/verify-core.test.mjs && node scripts/check-version-coherence.mjs && node scripts/check-agent-message-sync.mjs && npm run check:surface-parity && node scripts/check-doc-claims.mjs && node scripts/audit/verification-audit.mjs && npm run audit:hook-outcomes');
+    expect(pkg.scripts['verify:release:runtime']).toBe('node scripts/check-generated-mirror.mjs && npm run audit:prod && npm run check:entry-points-start && npm run check:plugin-hook-artifact');
+    expect(pkg.scripts['verify:release']).toBe('npm run verify:release:static && npm run verify:release:runtime');
   });
 
   it('runs the installed four-action CLI without claiming synthetic registration proves native wake', () => {
@@ -333,7 +342,7 @@ describe('Feature: release scripts never edit the real ~/.memesh', () => {
     return step;
   }
 
-  it('enforces the coverage floor in the ubuntu/Node 24 matrix leg, unconditionally', () => {
+  it('enforces the coverage floor in the ubuntu/Node 24 matrix leg for every scope', () => {
     const buildJob = ciJob('build-and-test');
     expect(buildJob).not.toBe('');
     // A job-level `if:` can skip the whole leg, and GitHub counts a skipped
@@ -342,7 +351,12 @@ describe('Feature: release scripts never edit the real ~/.memesh', () => {
     expect(buildJob).not.toContain('continue-on-error');
     // Adds `coverage` to the existing ubuntu/24 combination; it is not a new leg.
     expect(buildJob).toMatch(/- os: ubuntu-latest\n\s+node: '24\.22\.3'\n\s+coverage: true\n/);
-    unconditionalStep(buildJob, "${{ matrix.coverage && 'npm run test:coverage' || 'npm test -- --run' }}");
+    const suiteStep = buildJob.split(/\n {6}- /).find((s) => s.split('\n').some((line) => line.trim() === "run: ${{ matrix.coverage && 'npm run test:coverage' || 'npm test -- --run' }}")) ?? '';
+    expect(suiteStep, 'no full-suite step').not.toBe('');
+    // Static-only PRs retain this coverage leg; every other scope runs every
+    // leg, so an unknown path cannot become a green skipped matrix.
+    expect(suiteStep).toContain("steps.scope.outputs.full_matrix == 'true' || (runner.os == 'Linux' && matrix.major == '24')");
+    expect(suiteStep).not.toContain('continue-on-error');
     const pkg = JSON.parse(read('package.json')) as { scripts: Record<string, string> };
     expect(pkg.scripts['test:coverage']).toBe('node scripts/run-tests-isolated.mjs --coverage');
     // The leg itself must exist: an `exclude:` would drop it without an `if:`.
@@ -352,9 +366,17 @@ describe('Feature: release scripts never edit the real ~/.memesh', () => {
     for (const [metric, floor] of [['statements', 52], ['branches', 48], ['functions', 55], ['lines', 54]] as const) {
       expect(Number(thresholds.match(new RegExp(`${metric}:\\s*(\\d+)`))?.[1] ?? 0), metric).toBeGreaterThanOrEqual(floor);
     }
-    // Lint runs inside verify:release; this step is its only home in the leg.
-    unconditionalStep(buildJob, 'npm run verify:release');
-    expect(pkg.scripts['verify:release']).toMatch(/^npm run lint && /);
+    // Static checks run once, but the user-facing package/runtime boundary
+    // remains on every supported OS and Node version.
+    const staticStep = buildJob.split(/\n {6}- /).find((s) => s.split('\n').some((line) => line.trim() === 'run: npm run verify:release:static')) ?? '';
+    expect(staticStep).toContain("runner.os == 'Linux' && matrix.major == '24'");
+    expect(staticStep).not.toContain('continue-on-error');
+    const runtimeStep = buildJob.split(/\n {6}- /).find((s) => s.split('\n').some((line) => line.trim() === 'run: npm run verify:release:runtime')) ?? '';
+    expect(runtimeStep).toContain("!cancelled() && steps.build_source.outcome == 'success'");
+    expect(runtimeStep).not.toContain('continue-on-error');
+    expect(pkg.scripts['verify:release:static']).toMatch(/^npm run lint && /);
+    expect(pkg.scripts['verify:release:runtime']).toContain('node scripts/check-generated-mirror.mjs');
+    expect(pkg.scripts['verify:release:runtime']).toContain('npm run audit:prod');
     // Windows stays in the matrix: the legs the temp-disk step is for.
     expect(buildJob).toMatch(/\n\s+os: \[[^\]]*\bwindows-latest\b[^\]]*\]/);
   });

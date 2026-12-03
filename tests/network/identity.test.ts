@@ -199,6 +199,7 @@ describe('machine identity', () => {
     expect(verifySignature(identity.machineId, Buffer.from('hellO'), signature)).toBe(false);
     expect(verifySignature(other.machineId, message, signature)).toBe(false);
     expect(verifySignature('not-an-id', message, signature)).toBe(false);
+    expect(verifySignature(`${identity.machineId}:`, message, signature)).toBe(false);
     expect(verifySignature(identity.machineId, message, 'garbage')).toBe(false);
   });
 });

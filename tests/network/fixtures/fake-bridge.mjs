@@ -1,5 +1,5 @@
 // A stand-in for the bridge: it speaks the control protocol on the real socket path.
-// FAKE_MODE: running | starting-then-running | starting-then-die | ignore-stop | silent | slow-running
+// FAKE_MODE: running | starting-then-running | starting-then-die | ignore-stop | silent | close-without-reply | slow-running
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -35,6 +35,7 @@ const server = net.createServer((socket) => {
   socket.on('error', () => {});
   socket.on('data', (chunk) => {
     if (mode === 'silent') return;
+    if (mode === 'close-without-reply') return socket.end();
     const request = JSON.parse(chunk.toString());
     if (request.token !== token) {
       socket.destroy();
