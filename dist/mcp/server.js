@@ -36852,7 +36852,8 @@ function countedSql(alias) {
     AND json_type(CASE WHEN json_valid(${alias}.metadata) THEN ${alias}.metadata ELSE '{}' END, '$.compacted_into') = 'integer')))`;
 }
 var LEARNING_TYPES = ["lesson_learned", "mistake", "bug_fix", "lesson"];
-function recordedTopics(db2, kinds, limit, useErrorObservation = false) {
+function recordedTopics(db2, scope, kinds, limit, useErrorObservation = false) {
+  const visible = projectScopeFilter(scope);
   const errorObservation = useErrorObservation ? `, (
     SELECT substr(o.content, 8) FROM observations o
     WHERE o.entity_id = e.id AND o.content GLOB 'Error: ?*'
@@ -36863,12 +36864,13 @@ function recordedTopics(db2, kinds, limit, useErrorObservation = false) {
       SELECT e.id, coalesce(nullif(trim(e.title), '')${errorObservation}, '') AS topic
       FROM entities e
       WHERE e.status = 'active' AND e.type IN (${kinds.map(() => "?").join(",")})
+        ${visible.sql}
         AND json_extract(CASE WHEN json_valid(e.metadata) THEN e.metadata ELSE '{}' END, '$.trust') IS NOT 'untrusted'
     )
     SELECT topic, COUNT(*) AS count, MAX(id) AS memoryId FROM subjects
     WHERE trim(topic) <> ''
     GROUP BY topic ORDER BY count DESC, memoryId DESC LIMIT ?
-  `).all(...kinds, limit);
+  `).all(...kinds, ...visible.params, limit);
   return rows.flatMap((row) => {
     const text2 = stripControlChars(redactMemoryText(row.topic)).replace(/\s+/g, " ").trim();
     if (!text2 || !text2.replace(/\*\*\*REDACTED\*\*\*/g, "").trim())
@@ -36878,7 +36880,7 @@ function recordedTopics(db2, kinds, limit, useErrorObservation = false) {
     return [{ ...row, topic }];
   });
 }
-function computePatterns(db2, categories) {
+function computePatterns(db2, categories, topicScope = null) {
   const allCategories = !categories || categories.length === 0;
   let hourDistribution = [];
   let dayDistribution = [];
@@ -36920,8 +36922,8 @@ function computePatterns(db2, categories) {
     `).get(...SESSION_TYPES, ...SESSION_TYPES).c;
     commitsPerSession = totalSessions > 0 ? Math.round(totalCommits / totalSessions * 10) / 10 : 0;
   }
-  const strengths = allCategories || categories.includes("strengths") ? recordedTopics(db2, ["decision"], 5) : [];
-  const learningAreas = allCategories || categories.includes("learningAreas") ? recordedTopics(db2, LEARNING_TYPES, 10, true) : [];
+  const strengths = allCategories || categories.includes("strengths") ? recordedTopics(db2, topicScope, ["decision"], 5) : [];
+  const learningAreas = allCategories || categories.includes("learningAreas") ? recordedTopics(db2, topicScope, LEARNING_TYPES, 10, true) : [];
   return {
     workSchedule: { hourDistribution, dayDistribution },
     focusAreas,
@@ -42056,7 +42058,9 @@ ${paragraph.text}`)
       const db2 = getDatabase();
       const cats = r.data.categories;
       const allCategories = !cats || cats.length === 0;
-      const data = computePatterns(db2, cats);
+      const binding = requestContext.projectBinding;
+      const topicScope = binding && "project" in binding ? (binding.ids ?? [binding.project]).map((id) => `project:${id}`) : null;
+      const data = computePatterns(db2, cats, topicScope);
       const lines = ["## User Patterns"];
       if (allCategories || cats.includes("workSchedule")) {
         lines.push("", "### Work Schedule");

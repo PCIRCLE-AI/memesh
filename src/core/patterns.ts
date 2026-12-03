@@ -10,6 +10,7 @@ import { COMPACTABLE_TYPES as DREAMER_COMPACTED_TYPES } from './dreamer.js';
 import { unmarkedCompressedCommits } from './compression-ledger.js';
 import { redactMemoryText } from './paths.js';
 import { stripControlChars } from './work-topology.js';
+import { projectScopeFilter, type ProjectScope } from './project-scope.js';
 
 // ---------------------------------------------------------------------------
 // Result types
@@ -77,7 +78,8 @@ function countedSql(alias: string): string {
 }
 const LEARNING_TYPES = ['lesson_learned', 'mistake', 'bug_fix', 'lesson'];
 
-function recordedTopics(db: MemeshDatabase, kinds: string[], limit: number, useErrorObservation = false): PatternTopic[] {
+function recordedTopics(db: MemeshDatabase, scope: ProjectScope, kinds: string[], limit: number, useErrorObservation = false): PatternTopic[] {
+  const visible = projectScopeFilter(scope);
   // Explicit learn stores the subject in an Error observation, including in older databases.
   const errorObservation = useErrorObservation ? `, (
     SELECT substr(o.content, 8) FROM observations o
@@ -89,12 +91,13 @@ function recordedTopics(db: MemeshDatabase, kinds: string[], limit: number, useE
       SELECT e.id, coalesce(nullif(trim(e.title), '')${errorObservation}, '') AS topic
       FROM entities e
       WHERE e.status = 'active' AND e.type IN (${kinds.map(() => '?').join(',')})
+        ${visible.sql}
         AND json_extract(CASE WHEN json_valid(e.metadata) THEN e.metadata ELSE '{}' END, '$.trust') IS NOT 'untrusted'
     )
     SELECT topic, COUNT(*) AS count, MAX(id) AS memoryId FROM subjects
     WHERE trim(topic) <> ''
     GROUP BY topic ORDER BY count DESC, memoryId DESC LIMIT ?
-  `).all(...kinds, limit) as PatternTopic[];
+  `).all(...kinds, ...visible.params, limit) as PatternTopic[];
 
   return rows.flatMap((row) => {
     const text = stripControlChars(redactMemoryText(row.topic)).replace(/\s+/g, ' ').trim();
@@ -109,7 +112,7 @@ function recordedTopics(db: MemeshDatabase, kinds: string[], limit: number, useE
 // computePatterns — all SQL queries in one place
 // ---------------------------------------------------------------------------
 
-export function computePatterns(db: MemeshDatabase, categories?: string[]): PatternsResult {
+export function computePatterns(db: MemeshDatabase, categories?: string[], topicScope: ProjectScope = null): PatternsResult {
   const allCategories = !categories || categories.length === 0;
 
   // --- Work Schedule ---
@@ -167,10 +170,10 @@ export function computePatterns(db: MemeshDatabase, categories?: string[]): Patt
   }
 
   const strengths = allCategories || categories!.includes('strengths')
-    ? recordedTopics(db, ['decision'], 5)
+    ? recordedTopics(db, topicScope, ['decision'], 5)
     : [];
   const learningAreas = allCategories || categories!.includes('learningAreas')
-    ? recordedTopics(db, LEARNING_TYPES, 10, true)
+    ? recordedTopics(db, topicScope, LEARNING_TYPES, 10, true)
     : [];
 
   return {

@@ -928,6 +928,8 @@ At `minimal` on a project with nothing to show, the response has `text: ""` and 
 
 ### user_patterns
 
+Decision and lesson topics follow the current workspace's recall scope. Without a bound workspace, including on HTTP, only shared topics appear. Schedule and count statistics remain user-wide.
+
 Analyze user work patterns from existing memory. Returns work schedule (peak hours/days), focus areas, workflow metrics (commits per session, total sessions and commits), recorded decision topics, and recorded lesson topics. Use it when the task needs context about how the user works, such as their schedule or focus areas; it is not part of loading a session.
 
 **Input Schema**:

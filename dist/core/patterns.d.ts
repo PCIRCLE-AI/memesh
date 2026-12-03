@@ -1,4 +1,5 @@
 import type { MemeshDatabase } from '../storage/sqlite.js';
+import { type ProjectScope } from './project-scope.js';
 type PatternTopic = {
     topic: string;
     count: number;
@@ -27,6 +28,6 @@ export interface PatternsResult {
     strengths: PatternTopic[];
     learningAreas: PatternTopic[];
 }
-export declare function computePatterns(db: MemeshDatabase, categories?: string[]): PatternsResult;
+export declare function computePatterns(db: MemeshDatabase, categories?: string[], topicScope?: ProjectScope): PatternsResult;
 export {};
 //# sourceMappingURL=patterns.d.ts.map

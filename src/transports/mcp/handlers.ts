@@ -914,7 +914,11 @@ async function handleToolInner(
       const db = getDatabase();
       const cats = r.data.categories;
       const allCategories = !cats || cats.length === 0;
-      const data = computePatterns(db, cats);
+      const binding = requestContext.projectBinding;
+      const topicScope = binding && 'project' in binding
+        ? (binding.ids ?? [binding.project]).map(id => `project:${id}`)
+        : null;
+      const data = computePatterns(db, cats, topicScope);
       const lines: string[] = ['## User Patterns'];
 
       // --- Work Schedule ---
