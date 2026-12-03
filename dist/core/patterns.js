@@ -2,6 +2,9 @@ import { NOISE_TYPES } from './analytics.js';
 import { NOISE_TYPES as LIFECYCLE_COMPRESSED_TYPES } from './lifecycle.js';
 import { COMPACTABLE_TYPES as DREAMER_COMPACTED_TYPES } from './dreamer.js';
 import { unmarkedCompressedCommits } from './compression-ledger.js';
+import { redactMemoryText } from './paths.js';
+import { stripControlChars } from './work-topology.js';
+import { projectScopeFilter } from './project-scope.js';
 const AUTO_TYPES = [...NOISE_TYPES, 'workflow_checkpoint'];
 const SESSION_TYPES = ['session_keypoint', 'session-insight'];
 const COMPRESSED_TYPE_LIST = [...new Set([...LIFECYCLE_COMPRESSED_TYPES, ...DREAMER_COMPACTED_TYPES])]
@@ -12,14 +15,36 @@ function countedSql(alias) {
     AND ${alias}.type IN (${COMPRESSED_TYPE_LIST})
     AND json_type(CASE WHEN json_valid(${alias}.metadata) THEN ${alias}.metadata ELSE '{}' END, '$.compacted_into') = 'integer')))`;
 }
-const SYSTEM_TAG_PREFIXES = ['date:', 'session:', 'project:', 'source:', 'severity:', 'error-pattern:'];
-const SYSTEM_TAG_LITERALS = [
-    'auto', 'auto-captured', 'auto-tracked', 'auto_saved',
-    'session_end', 'session-summary', 'session-insight', 'session_keypoint', 'workflow_checkpoint',
-    'scope:project',
-];
 const LEARNING_TYPES = ['lesson_learned', 'mistake', 'bug_fix', 'lesson'];
-export function computePatterns(db, categories) {
+function recordedTopics(db, scope, kinds, limit, useErrorObservation = false) {
+    const visible = projectScopeFilter(scope);
+    const errorObservation = useErrorObservation ? `, (
+    SELECT substr(o.content, 8) FROM observations o
+    WHERE o.entity_id = e.id AND o.content GLOB 'Error: ?*'
+    ORDER BY o.id LIMIT 1
+  )` : '';
+    const rows = db.prepare(`
+    WITH subjects AS (
+      SELECT e.id, coalesce(nullif(trim(e.title), '')${errorObservation}, '') AS topic
+      FROM entities e
+      WHERE e.status = 'active' AND e.type IN (${kinds.map(() => '?').join(',')})
+        ${visible.sql}
+        AND json_extract(CASE WHEN json_valid(e.metadata) THEN e.metadata ELSE '{}' END, '$.trust') IS NOT 'untrusted'
+    )
+    SELECT topic, COUNT(*) AS count, MAX(id) AS memoryId FROM subjects
+    WHERE trim(topic) <> ''
+    GROUP BY topic ORDER BY count DESC, memoryId DESC LIMIT ?
+  `).all(...kinds, ...visible.params, limit);
+    return rows.flatMap((row) => {
+        const text = stripControlChars(redactMemoryText(row.topic)).replace(/\s+/g, ' ').trim();
+        if (!text || !text.replace(/\*\*\*REDACTED\*\*\*/g, '').trim())
+            return [];
+        const characters = Array.from(text);
+        const topic = characters.length > 160 ? characters.slice(0, 159).join('') + '…' : text;
+        return [{ ...row, topic }];
+    });
+}
+export function computePatterns(db, categories, topicScope = null) {
     const allCategories = !categories || categories.length === 0;
     let hourDistribution = [];
     let dayDistribution = [];
@@ -61,27 +86,12 @@ export function computePatterns(db, categories) {
     `).get(...SESSION_TYPES, ...SESSION_TYPES).c;
         commitsPerSession = totalSessions > 0 ? Math.round((totalCommits / totalSessions) * 10) / 10 : 0;
     }
-    let strengths = [];
-    if (allCategories || categories.includes('strengths')) {
-        strengths = db.prepare(`
-      SELECT type, ROUND(AVG(confidence), 2) as avgConfidence, COUNT(*) as count
-      FROM entities WHERE status = 'active' AND type NOT IN (${AUTO_TYPES.map(() => '?').join(',')})
-      GROUP BY type HAVING count >= 2
-      ORDER BY avgConfidence DESC LIMIT 5
-    `).all(...AUTO_TYPES);
-    }
-    let learningAreas = [];
-    if (allCategories || categories.includes('learningAreas')) {
-        learningAreas = db.prepare(`
-      SELECT t.tag, COUNT(*) as count FROM tags t
-      JOIN entities e ON t.entity_id = e.id
-      WHERE e.type IN (${LEARNING_TYPES.map(() => '?').join(',')})
-        AND e.status = 'active'
-        ${SYSTEM_TAG_PREFIXES.map(() => 'AND t.tag NOT LIKE ?').join('\n        ')}
-        AND t.tag NOT IN (${SYSTEM_TAG_LITERALS.map(() => '?').join(',')})
-      GROUP BY t.tag ORDER BY count DESC LIMIT 10
-    `).all(...LEARNING_TYPES, ...SYSTEM_TAG_PREFIXES.map((p) => `${p}%`), ...SYSTEM_TAG_LITERALS);
-    }
+    const strengths = allCategories || categories.includes('strengths')
+        ? recordedTopics(db, topicScope, ['decision'], 5)
+        : [];
+    const learningAreas = allCategories || categories.includes('learningAreas')
+        ? recordedTopics(db, topicScope, LEARNING_TYPES, 10, true)
+        : [];
     return {
         workSchedule: { hourDistribution, dayDistribution },
         focusAreas,

@@ -86,7 +86,7 @@ test("isMain: true run directly, true through a symlink, false when merely impor
     const verifyCoreAbs = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "verify-core.mjs");
     writeFileSync(
       path.join(fixtureDir, "probe.mjs"),
-      `import { isMain } from ${JSON.stringify(verifyCoreAbs)};\nconsole.log(isMain(import.meta.url));\n`,
+      `import { isMain } from ${JSON.stringify(pathToFileURL(verifyCoreAbs).href)};\nconsole.log(isMain(import.meta.url));\n`,
     );
     // Imports probe.mjs rather than running it: when THIS file is the
     // entry point, probe.mjs's own isMain(import.meta.url) must read false

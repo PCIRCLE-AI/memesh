@@ -19,7 +19,7 @@
  *     and `auto-update.log`); `memesh doctor` reads the first.
  */
 import { spawn, spawnSync } from 'child_process';
-import { createHash, X509Certificate } from 'crypto';
+import { createHash, randomUUID, X509Certificate } from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -96,6 +96,7 @@ export const AUTO_UPDATE_REASONS = {
   channelUnsupported: 'no update: this install channel cannot update itself (source checkout, project-local or unknown)',
   registryUnreachable: 'no update: the npm registry did not answer',
   upToDate: 'already on the newest version for this channel',
+  aheadOfLatest: 'installed version is ahead of npm latest',
   bumpNotPermitted: 'no update: the policy does not permit this kind of version bump',
   sourceNotVerified: 'not installed: the package source could not be verified',
   tarballMismatch: 'not installed: the downloaded package does not match the verified one',
@@ -1364,15 +1365,18 @@ function installGlobal(deps: AutoUpdateDeps, tarball: string): { ok: true } | { 
   const rootDir = root.status === 0 ? root.stdout.trim() : '';
   if (rootDir === '') return { ok: false, reason: AUTO_UPDATE_REASONS.globalDirUnknown, detail: root.stderr };
   const installedDir = path.join(rootDir, ...PACKAGE_NAME.split('/'));
-  // Copies left beside it by a runner that was killed, and are not needed any more.
-  try {
-    for (const name of fs.readdirSync(path.dirname(installedDir))) {
-      const m = /^memesh\.rollback-(\d+)$/.exec(name);
-      if (m && !pidAlive(Number(m[1]))) fs.rmSync(path.join(path.dirname(installedDir), name), { recursive: true, force: true });
-    }
-  } catch { /* the directory is not there (yet) or cannot be listed: nothing to sweep */ }
   const had = fs.existsSync(installedDir);
   const rollbackDir = path.join(path.dirname(installedDir), `memesh.rollback-${process.pid}`);
+  const installedManifestVersion = (): { version: string | null; detail: string | null } => {
+    try {
+      const version = JSON.parse(fs.readFileSync(path.join(installedDir, 'package.json'), 'utf8')).version;
+      return typeof version === 'string' && version !== '' ? { version, detail: null } : { version: null, detail: 'package.json has no version' };
+    } catch (error) {
+      return { version: null, detail: error instanceof Error ? error.message : String(error) };
+    }
+  };
+  // A runner can outlive an update, so compare with the installed manifest.
+  const previous = had ? installedManifestVersion() : null;
   if (had) {
     try {
       fs.rmSync(rollbackDir, { recursive: true, force: true });
@@ -1382,18 +1386,41 @@ function installGlobal(deps: AutoUpdateDeps, tarball: string): { ok: true } | { 
       return { ok: false, reason: AUTO_UPDATE_REASONS.rollbackUnavailable, detail: err instanceof Error ? err.message : String(err) };
     }
   }
-  const putBack = (): boolean => {
-    if (!had) return true; // there was nothing installed before
-    try {
-      fs.rmSync(installedDir, { recursive: true, force: true });
-      fs.renameSync(rollbackDir, installedDir);
-      return true;
-    } catch { return false; }
-  };
   const failed = (reason: string, detail: string): { ok: false; reason: string; detail: string } => {
-    // The state keeps the first 300 characters of a detail, and npm's error is long: what happened to the installed version comes first.
-    if (putBack()) return { ok: false, reason, detail: `the previous version was put back; npm said: ${detail.trim()}` };
-    return { ok: false, reason: AUTO_UPDATE_REASONS.installNotUndone, detail: `a copy of the previous version is at ${rollbackDir}; npm said: ${detail.trim()}` };
+    const npmFailure = `npm said: ${detail.trim()}`;
+    const incomplete = path.join(path.dirname(installedDir), `memesh.incomplete-${process.pid}-${randomUUID()}`);
+    let moved = false;
+    try {
+      if (had && !fs.lstatSync(rollbackDir).isDirectory()) throw new Error(`invalid rollback directory: ${rollbackDir}`);
+      // Switch whole directories first. Deleting a live npm tree file by file
+      // can leave both the installation and its CLI unusable on Windows.
+      if (fs.existsSync(installedDir)) {
+        fs.renameSync(installedDir, incomplete);
+        moved = true;
+      }
+      if (had) fs.renameSync(rollbackDir, installedDir);
+    } catch (error) {
+      let failure = error instanceof Error ? error.message : String(error);
+      if (moved) {
+        try { fs.renameSync(incomplete, installedDir); }
+        catch (undo) { failure += `; restoring the displaced directory: ${undo instanceof Error ? undo.message : String(undo)}`; }
+      }
+      return { ok: false, reason: AUTO_UPDATE_REASONS.installNotUndone, detail: `rollback: ${failure}; ${npmFailure}` };
+    }
+    if (previous) {
+      const restored = installedManifestVersion();
+      if (previous.detail || restored.detail || previous.version !== restored.version) {
+        const cause = restored.detail ?? previous.detail ?? `expected ${previous.version}, found ${restored.version}`;
+        // Keep the displaced tree until the restored manifest has been confirmed.
+        return { ok: false, reason: AUTO_UPDATE_REASONS.installNotUndone, detail: `rollback: ${cause}; ${npmFailure}` };
+      }
+    }
+    if (moved) {
+      try { fs.rmSync(incomplete, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }); }
+      catch { /* sweep the displaced tree on a later run after its handles close */ }
+    }
+    if (!had) return { ok: false, reason: AUTO_UPDATE_REASONS.installFailed, detail: `no previous installation to restore; ${npmFailure}` };
+    return { ok: false, reason, detail: `the previous version was put back; ${npmFailure}` };
   };
   const install = execNpm(deps.exec, ['install', '-g', '--ignore-scripts', tarball]);
   if (install.status !== 0) return failed(AUTO_UPDATE_REASONS.installFailed, install.stderr);
@@ -1402,6 +1429,13 @@ function installGlobal(deps: AutoUpdateDeps, tarball: string): { ok: true } | { 
   const pin = execNpm(deps.exec, ['ci', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: installedDir, timeoutMs: PIN_TIMEOUT_MS });
   if (pin.status !== 0) return failed(AUTO_UPDATE_REASONS.dependencyPinFailed, commandFailure(pin, 'npm ci'));
   if (had) { try { fs.rmSync(rollbackDir, { recursive: true, force: true }); } catch { /* a copy that stays is swept by the next run */ } }
+  // Drop stale recovery directories only after the replacement and its pinned install both succeeded.
+  try {
+    for (const name of fs.readdirSync(path.dirname(installedDir))) {
+      const m = /^memesh\.(?:rollback-(\d+)|incomplete-(\d+)-[0-9a-f-]{36})$/.exec(name);
+      if (m && !pidAlive(Number(m[1] ?? m[2]))) fs.rmSync(path.join(path.dirname(installedDir), name), { recursive: true, force: true });
+    }
+  } catch { /* the directory is not there (yet) or cannot be listed: nothing to sweep */ }
   return { ok: true };
 }
 
@@ -1521,6 +1555,7 @@ export async function runAutoUpdate(deps: AutoUpdateDeps): Promise<{ outcome: Au
     if (deps.pluginHost === 'codex') repairCodexMarketplace(deps);
 
     let target: string | null;
+    let olderLatest: string | null = null;
     if (deps.reinstall) {
       // This very version, from its own verified release: no registry question and no newer version.
       target = deps.currentVersion;
@@ -1528,6 +1563,13 @@ export async function runAutoUpdate(deps: AutoUpdateDeps): Promise<{ outcome: Au
       const tags = deps.readTags();
       if (!tags) return finish('failed', AUTO_UPDATE_REASONS.registryUnreachable);
       target = chooseTarget(deps.currentVersion, tags).target;
+      if (!target && tags.latest) {
+        const current = parseSemVer(deps.currentVersion);
+        const latest = parseSemVer(tags.latest);
+        if (current && latest && compareSemVerPrecedence(current, latest) > 0) {
+          olderLatest = tags.latest;
+        }
+      }
     }
     if (!target) {
       // An install whose pinned dependencies are unfinished and could not be undone is not "up to date": it must not be reported as that.
@@ -1545,7 +1587,9 @@ export async function runAutoUpdate(deps: AutoUpdateDeps): Promise<{ outcome: Au
         // Nothing is known to be stale, but the copies MeMesh cannot see may be: say it, every time, instead of "already current".
         hermes = [unreadableList];
       }
-      return finish('skipped', AUTO_UPDATE_REASONS.upToDate);
+      return olderLatest
+        ? finish('skipped', AUTO_UPDATE_REASONS.aheadOfLatest, `npm latest is ${olderLatest}`)
+        : finish('skipped', AUTO_UPDATE_REASONS.upToDate);
     }
     to = target;
     if (!policyPermits(decision.policy, bumpKind(deps.currentVersion, target))) return finish('skipped', AUTO_UPDATE_REASONS.bumpNotPermitted);
@@ -1695,10 +1739,18 @@ export async function dispatchAutoUpdate(
     if (prepared !== undefined) {
       try {
         if (prepared) windowsControlEntry(dir, true, prepared);
-        logFd = fs.openSync(path.join(dir, LOG_FILE), logFlags, 0o600);
-        if (!fs.fstatSync(logFd).isFile()) throw new Error('the update log is not a regular file');
+        const logPath = path.join(dir, LOG_FILE);
+        logFd = fs.openSync(logPath, logFlags, 0o600);
+        const logStat = fs.fstatSync(logFd);
+        if (!logStat.isFile()) throw new Error('the update log is not a regular file');
+        // `open` preserves an existing file's mode. On POSIX narrow this
+        // verified entry before the line becomes observable.
+        if (process.platform !== 'win32') {
+          const mode = logStat.mode & 0o7777;
+          if ((mode & 0o077) !== 0) fs.fchmodSync(logFd, mode & ~0o077);
+        }
         fs.writeSync(logFd, `[${new Date().toISOString()}] ${oneLine(line)}\n`);
-        ownerOnly(path.join(dir, LOG_FILE));
+        if (process.platform === 'win32') ownerOnly(logPath);
         return;
       } catch { /* Use stderr when the log cannot be written. */ }
       finally {
@@ -1867,9 +1919,19 @@ export function runManualUpdate(pluginRoot: string, dir: string = updateControlD
     const lines = [`✅ ${verb} (source verified; database backup: ${fresh_.backup ?? 'none'}).`, '   It takes effect in the next session you start; sessions already running keep the old version until they restart.', ...hermesLines, ...offNote];
     return { code: hermesFailed.length > 0 ? 1 : 0, lines };
   }
-  if (fresh_.reason === AUTO_UPDATE_REASONS.upToDate) {
-    if (hermesFailed.length > 0) return { code: 1, lines: [`⚠️  MeMesh itself is on the newest version (${fresh_.from ?? '?'}), but the Hermes provider could not be brought to it.`, ...hermesLines, ...offNote] };
-    return { code: 0, lines: [`✅ Already on the newest version for this install (${fresh_.from ?? '?'}).`, ...offNote] };
+  const ahead = fresh_.reason === AUTO_UPDATE_REASONS.aheadOfLatest;
+  if (ahead || fresh_.reason === AUTO_UPDATE_REASONS.upToDate) {
+    const failed = hermesFailed.length > 0;
+    const version = fresh_.from ?? '?';
+    const summary = ahead
+      ? `Kept MeMesh ${version}, which is ahead of npm latest.`
+      : failed
+        ? `MeMesh itself is on the newest version (${version}), but the Hermes provider could not be brought to it.`
+        : `Already on the newest version for this install (${version}).`;
+    return {
+      code: failed ? 1 : 0,
+      lines: [`${failed ? '⚠️ ' : '✅'} ${summary}`, ...(fresh_.detail ? [`   ${fresh_.detail}`] : []), ...hermesLines, ...offNote],
+    };
   }
   const backupLine = fresh_.backup ? ` Your database backup: ${fresh_.backup}.` : '';
   const installRan = INSTALL_ALREADY_RAN.has(fresh_.reason);

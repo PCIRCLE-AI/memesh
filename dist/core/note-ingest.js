@@ -468,6 +468,8 @@ export function ingestNoteDirectory(opts) {
             }
             throw err;
         }
+        if (existing?.is_missing)
+            result.restored.push(name);
         touchedIds.add(written.entityId);
         (existing ? result.replaced : result.created).push(name);
     }

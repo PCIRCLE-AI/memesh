@@ -280,7 +280,7 @@ export declare const TOOL_DEFINITIONS: readonly [{
                 }, {
                     readonly const: false;
                 }];
-                readonly description: "The project this memory belongs to. Omit it to use a \"project:<id>\" tag if you gave one, else the project this session is bound to (MEMESH_PROJECT_ROOT, or the client’s workspace root). Pass false for a memory that belongs to no project — a preference, a general lesson, team knowledge; it needs no binding. With no project, no tag and no binding the call is refused with workspace_unavailable. A write may change only a memory of the same project (or, with false, one that has none).";
+                readonly description: "Full project ID from the `project` field returned by `briefing` (CLI: `memesh briefing --json`). Use the same ID in `project:<id>` tags. Omit it to use a \"project:<id>\" tag if you gave one, else the project this session is bound to (MEMESH_PROJECT_ROOT, or the client’s workspace root). Pass false for a memory that belongs to no project — a preference, a general lesson, team knowledge; it needs no binding. With no project, no tag and no binding the call is refused with workspace_unavailable. A write may change only a memory of the same project (or, with false, one that has none).";
             };
         };
         readonly additionalProperties: false;
@@ -316,7 +316,7 @@ export declare const TOOL_DEFINITIONS: readonly [{
     };
 }, {
     readonly name: "recall";
-    readonly description: "Search stored knowledge with full-text search, or retrieve exact memory IDs. Use ids (1–20 positive integers) without query, tag or cross_project. ID results report found, archived, unavailable or omitted; only found memories include content and a mem-fetched reference. Retry omitted results individually; an item still omitted on its own cannot fit the response limit. Selectors: `project` (that project, memories with no project, global ones that are not untrusted, and from any project its decisions, lessons and preferences that are not untrusted and not from its memory folder, plus that folder's trusted preferences and feedback; false = the same without a project of its own), `tag` (exactly that tag) or `cross_project` (every project; a `tag` given with it is ignored). `project` cannot be combined with `tag` or `cross_project`. With none, it uses the project this session is bound to (MEMESH_PROJECT_ROOT, or the client’s workspace root) the same way, or the same without a project of its own when nothing is bound; the detail of another project (commits, session summaries, handoffs, notes) is never included; a launch or workspace root that is set but cannot be resolved is refused with the reason; the response says what it searched (`scope`) and each result carries its `projects` ([] for none). A result carries `archived_relations_omitted` when it leaves out relations to archived memories (a `supersedes` link is kept, its archived far end too, when that end is in the scope searched); add `include_archived` to see them. Call with no query to list recent memories. One- and two-term queries use OR matching; queries with three or more terms try strict all-term matching first and fall back to OR only when strict matching has no hits, with results ranked by relevance. Results are capped for size: each entity's observations+tags at 8 KB, the whole response at 32 KB; a capped entity carries `truncated` with the full shown/total counts, and the response carries `truncated`/`entities_omitted` when anything was cut. `file:*` tags are never included — they exist for pre-edit lookups, not for reading.";
+    readonly description: "Search stored knowledge with full-text search, or retrieve exact memory IDs. Use ids (1–20 positive integers) without query, tag or cross_project. ID results report found, archived, unavailable or omitted; only found memories include content and a mem-fetched reference. Retry omitted results individually; an item still omitted on its own cannot fit the response limit. Selectors: `project` (that project, memories with no project, global ones that are not untrusted, and from any project its decisions, lessons and preferences that are not untrusted and not from its memory folder, plus that folder's trusted preferences and feedback; false = the same without a project of its own), `tag` (exactly that tag) or `cross_project` (every project; a `tag` given with it is ignored). `project` cannot be combined with `tag` or `cross_project`. With none, it uses the project this session is bound to (MEMESH_PROJECT_ROOT, or the client’s workspace root) the same way, or the same without a project of its own when nothing is bound; the detail of another project (commits, session summaries, handoffs, notes) is never included; a launch or workspace root that is set but cannot be resolved is refused with the reason; the response says what it searched (`scope`) and each result carries its `projects` ([] for none). A result carries `archived_relations_omitted` when it leaves out relations to archived memories (a `supersedes` link is kept, its archived far end too, when that end is in the scope searched); add `include_archived` to see them. Each search or recent result has a `reference` such as `[mem:123]`. Call with no query to list recent memories. The keyword index matches any query term and ranks by relevance. Read retrieval.match_strategy for the matching rule actually used, including when a stale index requires a scan. Results are capped for size: each entity's observations+tags at 8 KB, the whole response at 32 KB; a capped entity carries `truncated` with the full shown/total counts, and the response carries `truncated`/`entities_omitted` when anything was cut. `file:*` tags are never included — they exist for pre-edit lookups, not for reading.";
     readonly inputSchema: {
         readonly type: "object";
         readonly properties: {
@@ -332,7 +332,7 @@ export declare const TOOL_DEFINITIONS: readonly [{
             };
             readonly query: {
                 readonly type: "string";
-                readonly description: "Search query. One- and two-term queries use OR matching; three or more terms use strict all-term matching first, then OR fallback if strict matching has no hits. Results are ranked by relevance (BM25); only the first 32 surviving terms are used, and words present in most of the corpus are ignored as noise. Leave empty to list recent.";
+                readonly description: "Search query. The keyword index matches any query term. Results are ranked by relevance (BM25); only the first 32 surviving terms are used, and words present in most of the corpus are ignored as noise. Leave empty to list recent.";
             };
             readonly tag: {
                 readonly type: "string";
@@ -362,14 +362,14 @@ export declare const TOOL_DEFINITIONS: readonly [{
                 }, {
                     readonly const: false;
                 }];
-                readonly description: "Search this project plus memories with no project, global ones that are not untrusted, and from any project its decisions, lessons and preferences that are not untrusted and not from its memory folder, plus that folder's trusted preferences and feedback; false searches the same without a project of its own. Cannot be combined with `tag` or `cross_project`. Omit it to use the bound project.";
+                readonly description: "Full project ID from the `project` field returned by `briefing` (CLI: `memesh briefing --json`). Use the same ID in `project:<id>` tags. Search this project plus memories with no project, global ones that are not untrusted, and from any project its decisions, lessons and preferences that are not untrusted and not from its memory folder, plus that folder's trusted preferences and feedback; false searches the same without a project of its own. Cannot be combined with `tag` or `cross_project`. Omit it to use the bound project.";
             };
         };
         readonly additionalProperties: false;
     };
 }, {
     readonly name: "forget";
-    readonly description: "Archive an entity (soft-delete) or remove a specific observation when the user asks to forget it. A same-project original-name match takes priority, including its qualified name; otherwise uses the supplied name for ordinary forgetting. This is not a project-based refusal to forget an explicitly named memory. Archived entities are hidden from recall but preserved in the database. To remove just one observation, pass the observation parameter.";
+    readonly description: "Archive an entity (soft-delete) or remove a specific observation when the user asks to forget it. A same-project original-name match takes priority, including its qualified name; otherwise uses the supplied name for ordinary forgetting. This is not a project-based refusal to forget an explicitly named memory. Archived entities are hidden from recall but preserved in the database. To remove just one observation, pass the observation parameter. If the name is not found, use `recall` and retry with the exact `name` from the matching result.";
     readonly inputSchema: {
         readonly type: "object";
         readonly properties: {
@@ -469,7 +469,7 @@ export declare const TOOL_DEFINITIONS: readonly [{
                 }, {
                     readonly const: false;
                 }];
-                readonly description: "The project the lesson belongs to; false for a general lesson with no project. Omit it to use the bound project.";
+                readonly description: "Full project ID from the `project` field returned by `briefing` (CLI: `memesh briefing --json`). Use the same ID in `project:<id>` tags. Pass false for a general lesson with no project. Omit it to use the bound project.";
             };
         };
         readonly required: readonly ["error", "fix"];
@@ -483,7 +483,7 @@ export declare const TOOL_DEFINITIONS: readonly [{
         readonly properties: {
             readonly project: {
                 readonly type: "string";
-                readonly description: "Project name. Omit to use the project this session is bound to (MEMESH_PROJECT_ROOT, or the client’s workspace root); with no binding the call is refused with workspace_unavailable.";
+                readonly description: "Full project ID from the `project` field returned by `briefing` (CLI: `memesh briefing --json`). Use the same ID in `project:<id>` tags. Omit to use the project this session is bound to (MEMESH_PROJECT_ROOT, or the client’s workspace root); with no binding the call is refused with workspace_unavailable.";
             };
             readonly goal: {
                 readonly type: "string";
@@ -512,7 +512,7 @@ export declare const TOOL_DEFINITIONS: readonly [{
         readonly properties: {
             readonly project: {
                 readonly type: "string";
-                readonly description: "Project name. Omit to use the project this session is bound to (MEMESH_PROJECT_ROOT, or the client’s workspace root); with no binding the call is refused with workspace_unavailable.";
+                readonly description: "Full project ID from the `project` field returned by `briefing` (CLI: `memesh briefing --json`). Use the same ID in `project:<id>` tags. Omit to use the project this session is bound to (MEMESH_PROJECT_ROOT, or the client’s workspace root); with no binding the call is refused with workspace_unavailable.";
             };
             readonly recipient: {
                 readonly type: "string";
@@ -523,7 +523,7 @@ export declare const TOOL_DEFINITIONS: readonly [{
     };
 }, {
     readonly name: "user_patterns";
-    readonly description: "Analyze user work patterns from existing memory. Returns: work schedule (peak hours/days), focus areas, workflow metrics (commits per session, total sessions and commits), knowledge strengths, and learning areas. Use it when the task needs context about how the user works, such as their schedule or focus areas; it is not part of loading a session.";
+    readonly description: "Analyze user work patterns from existing memory. Returns: work schedule (peak hours/days), focus areas, workflow metrics (commits per session, total sessions and commits), recorded decision topics, and recorded lesson topics. Decision and lesson sections are shown when they have evidence. Use it when the task needs context about how the user works, such as their schedule or focus areas; it is not part of loading a session.";
     readonly inputSchema: {
         readonly type: "object";
         readonly properties: {

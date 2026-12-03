@@ -161,14 +161,14 @@ describe('#571 recall on a read-only database with an out-of-date keyword index'
       { project: 'B', searched: 'project B, memories with no project, global memories that are not untrusted, and from any project its decisions, lessons and preferences that are not untrusted and not from its memory folder, plus that folder\'s trusted preferences and feedback' },
     );
     expect(result.entities.map((e) => e.name).sort()).toEqual(['資料庫遷移-b', '資料庫遷移-loose']);
-    expect(result.retrieval).toEqual({ mode: 'fts', degraded: false, truncated: false });
+    expect(result.retrieval).toEqual({ mode: 'fts', degraded: false, match_strategy: 'any_term', truncated: false });
   });
 
   it('listing recent memories with no query reads the tables and is not marked degraded', async () => {
     staleReadOnly();
     const result = await recallForAgent({ projectScope: 'project:B' });
     expect(result.entities.map((e) => e.name).sort()).toEqual(['資料庫遷移-b', '資料庫遷移-loose']);
-    expect(result.retrieval).toEqual({ mode: 'fts', degraded: false, truncated: false });
+    expect(result.retrieval).toEqual({ mode: 'fts', degraded: false, match_strategy: 'recent', truncated: false });
   });
 
   it('three or more terms need all of them first, each may sit in a different observation; only then any term', async () => {
@@ -178,10 +178,10 @@ describe('#571 recall on a read-only database with an out-of-date keyword index'
     ]);
     const all = await recallForAgent({ query: 'walrus narwhal pelican' });
     expect(all.entities.map((e) => e.name)).toEqual(['split-across']);
-    expect(all.retrieval).toMatchObject({ mode: 'scan', degraded: true, reason: 'index_out_of_date' });
+    expect(all.retrieval).toMatchObject({ mode: 'scan', degraded: true, reason: 'index_out_of_date', match_strategy: 'all_terms' });
 
     const any = await recallForAgent({ query: 'walrus dolphin octopus' });
     expect(any.entities.map((e) => e.name).sort()).toEqual(['split-across', 'walrus-only']);
-    expect(any.retrieval).toMatchObject({ mode: 'scan', degraded: true });
+    expect(any.retrieval).toMatchObject({ mode: 'scan', degraded: true, match_strategy: 'fallback_any_term' });
   });
 });

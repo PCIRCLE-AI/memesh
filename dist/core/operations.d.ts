@@ -1,3 +1,4 @@
+import { type SearchResult } from '../knowledge-graph.js';
 import { type RecallForAgentResult, type RecallScope } from './recall-agent-view.js';
 import type { RememberInput, RememberResult, RecallInput, ForgetInput, ForgetResult, LearnInput, LearnResult, Entity } from './types.js';
 export { REPLACED_HISTORY_MAX, REPLACED_HISTORY_MAX_BYTES, type ReplacedVersion } from './replaced-history.js';
@@ -11,11 +12,13 @@ export type RetrievalMeta = {
 } | {
     mode: 'fts';
     degraded: false;
+    match_strategy: SearchResult['matchStrategy'];
     truncated: boolean;
 } | {
     mode: 'scan';
     degraded: true;
     reason: 'index_out_of_date';
+    match_strategy: SearchResult['matchStrategy'];
     truncated: boolean;
 };
 export declare function recallEnhanced(args: RecallInput): Promise<{

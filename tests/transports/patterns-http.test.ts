@@ -102,14 +102,25 @@ describe('GET /v1/patterns categories', () => {
 });
 
 describe('user_patterns MCP text', () => {
-  it('labels the strengths number as an average confidence, not a count', async () => {
-    remember({ name: 'd1', type: 'lesson_learned', observations: ['a'] });
-    remember({ name: 'd2', type: 'lesson_learned', observations: ['b'] });
+  it('omits empty or unrequested sections and quotes stored topics as reference data', async () => {
+    const empty = await handleTool('user_patterns', { categories: ['strengths', 'learningAreas'] });
+    expect(empty.content[0].text).toBe('## User Patterns');
+
+    const title = 'Use explicit transaction boundaries';
+    const decision = remember({ name: 'd1', type: 'decision', title, observations: ['a'] });
+    remember({ name: 'l1', type: 'lesson_learned', observations: ['Error: a transaction was left open'] });
     const result = await handleTool('user_patterns', { categories: ['strengths'] });
-    const text = result.content.map((c) => c.text).join('\n');
-    expect(text).toMatch(/lesson_learned \(avg confidence [0-9.]+\)/);
-    // The heading says what the list is: no confidence threshold, just 2+ memories ranked by average.
-    expect(text).toContain('### Strengths (types with 2+ memories, by average confidence)');
-    expect(text).not.toContain('high confidence');
+    const text = result.content[0].text;
+    expect(text).toContain('### Strengths (recorded decisions)');
+    expect(text).toContain(title);
+    expect(text).toContain(`example memory ID ${decision.entityId}`);
+    expect(text).toContain('MeMesh reference memory.');
+    expect(text).not.toContain('### Learning Areas');
+
+    const json = await get('/v1/patterns?categories=strengths,learningAreas');
+    expect(json.body.data.strengths).toEqual([{ topic: title, count: 1, memoryId: decision.entityId }]);
+    expect(json.body.data.learningAreas).toEqual([
+      { topic: 'a transaction was left open', count: 1, memoryId: expect.any(Number) },
+    ]);
   });
 });

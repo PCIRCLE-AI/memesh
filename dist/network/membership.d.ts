@@ -21,6 +21,11 @@ export interface MembershipAck {
     roster_version: number;
     member: boolean;
 }
+export declare class MembershipReplyMissed extends Error {
+    readonly original: unknown;
+    constructor(original: unknown);
+}
+export declare function leaveWithConfirmation(expected: NetworkConfig, request: (op: 'leave-self' | 'self-status') => Promise<MembershipAck>): Promise<MembershipAck>;
 export interface MembershipAction {
     action: 'leave' | 'remove';
     network_id: string;

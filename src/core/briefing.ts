@@ -238,7 +238,7 @@ export function assembleBriefing(
   // the INJECTED section is the recent index session-start shows (recent-index.ts).
   const index = buildBriefingIndex(indexCandidates, projectName, now, { truncated });
   // The recent index is shown at every level (it is what was measured as worth its cost).
-  const indexLines = buildRecentIndex(db, projectName, now, ids).lines;
+  const indexLines = buildRecentIndex(db, projectName, now, ids, lines).lines;
   const block = withRepo.length > 0 && indexLines.length > 0
     ? [...withRepo, '', ...indexLines]
     : [...withRepo, ...indexLines];

@@ -45,7 +45,7 @@ export interface RecallTruncationInfo {
   relations?: { shown: number; total: number };
 }
 
-export type AgentRecallEntity = Entity & { truncated?: RecallTruncationInfo; projects?: string[] };
+export type AgentRecallEntity = Entity & { truncated?: RecallTruncationInfo; projects?: string[]; reference?: string };
 
 /** What a project-scoped recall searched; `project` null: no project. */
 export interface RecallScope {
@@ -255,8 +255,11 @@ export function capRecallForAgent(result: {
   // First decide the ranked entity prefix from bodies alone. Relation detail
   // is deliberately a second pass: four relation-heavy hits must not crowd a
   // later small memory body out of the response.
-  const bodyEntities = result.entities.map((e) => capEntityForAgent(e, scope !== undefined, false));
-  const detailedEntities = result.entities.map((e) => capEntityForAgent(e, scope !== undefined));
+  const entities = result.retrieval.mode === 'ids'
+    ? result.entities
+    : result.entities.map((entity) => ({ ...entity, reference: `[mem:${entity.id}]` }));
+  const bodyEntities = entities.map((e) => capEntityForAgent(e, scope !== undefined, false));
+  const detailedEntities = entities.map((e) => capEntityForAgent(e, scope !== undefined));
   const totalEntities = bodyEntities.length;
   const responseBudget = RESPONSE_WIRE_MAX_BYTES - RESPONSE_METADATA_RESERVE_BYTES;
 

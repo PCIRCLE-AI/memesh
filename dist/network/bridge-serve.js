@@ -6,7 +6,7 @@ import { getDbPath } from '../core/paths.js';
 import { wakeConversationMessage } from '../host-adapters/conversation-wake.js';
 import { logPath, readStatus, restartBindAddresses, writeStatus } from './bridge-state.js';
 import { holdControlSocket } from './control-socket.js';
-import { MEMBERSHIP_MAX_BYTES, MEMBERSHIP_ACK_MAX_BYTES, MEMBERSHIP_DEADLINE_MS, parseMembershipFrame, parseMembershipAck, membershipConfig, removeMember, clearMembership, receiveMembershipRoster, } from './membership.js';
+import { MEMBERSHIP_MAX_BYTES, MEMBERSHIP_ACK_MAX_BYTES, MEMBERSHIP_DEADLINE_MS, leaveWithConfirmation, MembershipReplyMissed, parseMembershipFrame, parseMembershipAck, membershipConfig, removeMember, clearMembership, receiveMembershipRoster, } from './membership.js';
 import { advertisedAddresses, bindEndpoint, deadline, toBytes } from './endpoint.js';
 import { ensureNetworkDir, loadIdentity } from './identity.js';
 import { JOIN_REQUEST_MAX_BYTES, handleJoinRequest } from './join-protocol.js';
@@ -440,6 +440,9 @@ export async function serve(dataDir, dbPath) {
                 messageStoreCompletedMs: store && Math.round(store.finished - started),
                 messageStoreElapsedMs: store && Math.round(store.finished - store.started),
             });
+            if (frame.op === 'leave-self' && finishedMs !== undefined && readMs === undefined) {
+                throw new MembershipReplyMissed(error);
+            }
             throw error;
         }
         finally {
@@ -497,9 +500,7 @@ export async function serve(dataDir, dbPath) {
             }
             if (isOwner)
                 throw new Error('Owner departure is not supported; no membership was changed.');
-            const ack = await requestMembership(ownerId, { version: 1, op: 'leave-self', network_id: expected.network_id }, expected);
-            if (ack.member || ack.roster_version < verifyRoster(signedRosterOf(expected), ownerId, expected.network_id).version)
-                throw new Error('Owner has not confirmed departure');
+            const ack = await leaveWithConfirmation(expected, op => requestMembership(ownerId, { version: 1, op, network_id: expected.network_id }, expected));
             if (stopping || !control.stillOurs())
                 throw new Error('Bridge changed before departure confirmation');
             clearMembership(db, expected, ack.roster_version);

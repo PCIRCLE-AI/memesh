@@ -15,6 +15,7 @@ import { closeSync, existsSync, readFileSync, realpathSync } from 'fs';
 import {
   buildReferenceContext,
   containsFileNameLiterally,
+  emitPreToolUseContext,
   ensurePrivateDir,
   getDbPath,
   getMemeshDirFromDbPath,
@@ -84,21 +85,20 @@ function record(outcome, reason, entity) {
 
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => { input += chunk; });
-process.stdin.on('end', () => {
+process.stdin.on('end', async () => {
   try {
     const data = JSON.parse(input);
+    payload = data;
     // Once per run: an apply_patch that names several files is still one hook run, with one sentence and one record.
     if (hookNodeProblem('pre-edit-recall')) {
-      payload = data;
       record('error', NODE_TOO_OLD_REASON);
       return;
     }
-    const batch = {};
+    const batch = { afterOutput: [] };
     const contexts = editInputs(data).map(target => recallFile(target, batch)).filter(Boolean);
+    if (contexts.length) await emitPreToolUseContext(contexts.join('\n\n'));
+    for (const finish of batch.afterOutput) finish();
     if (batch.state?.dirty) recordSeen(batch.state);
-    if (contexts.length) console.log(JSON.stringify({ hookSpecificOutput: {
-      hookEventName: 'PreToolUse', additionalContext: contexts.join('\n\n'),
-    } }));
   } catch (err) {
     record('error', hookErrorReason(err));
     try { process.stderr.write(`[memesh pre-edit-recall] ${err?.message || err}\n`); } catch {}
@@ -119,7 +119,6 @@ function editInputs(data) {
 
 function recallFile(data, batch) {
   try {
-    payload = data;
     if (!data.tool_input) {
       // Schema-flip signal — Claude Code has renamed `tool_input` for
       // transcript blocks before. Trace so the rename surfaces day-1.
@@ -132,7 +131,12 @@ function recallFile(data, batch) {
 
     // Only process if we have a file path
     if (!filePath || typeof filePath !== 'string') {
-      record('skipped', SKIP_REASONS.noFilePath);
+      // Only public tool names belong in diagnostics that users may share.
+      const tool = data.tool_name;
+      let label = 'other tool';
+      if (['Edit', 'Write', 'NotebookEdit', 'TodoWrite', 'apply_patch'].includes(tool)) label = tool;
+      else if (typeof tool === 'string' && tool.startsWith('mcp__')) label = 'MCP tool';
+      record('skipped', tool ? SKIP_REASONS.noFilePath + ' (' + label + ')' : SKIP_REASONS.noFilePath);
       return pass();
     }
     const fileName = basename(filePath);
@@ -282,10 +286,9 @@ function recallFile(data, batch) {
     // be a claim this run cannot back. Declared here (not inside the block
     // that sets it) so the final skip-reason decision below can read it.
     let candidateWindowTruncated = false;
-    // A fault while reading `observations` (confirmation or the display
-    // snippet). Held, not thrown: the guard half was evaluated first and its
-    // warning must still be emitted; the run is then recorded as an `error`.
+    // Recall and cleanup faults must preserve any guards already matched.
     let recallFault = null;
+    let recallComplete = false;
     try {
       // Guard pass (G1) — matched against the path plus the content about
       // to land, which is what the mistake would be made OF.
@@ -558,34 +561,38 @@ function recallFile(data, batch) {
             }
           }
 
-          // Record as seen either way (avoid re-querying a no-result file; the
-          // repeat is recorded as throttled, which says nothing about whether
-          // anything was shown) — but not after a fault: that run looked at
-          // nothing, and marking the file seen would switch recall off for
-          // the whole session.
-          if (!recallFault && throttleFile && !state.denied) {
-            state.seenFiles.push(fileKey);
-            if (state.seenFiles.length > 100) state.seenFiles = state.seenFiles.slice(-50);
-            state.addedKeys.push(fileKey);
-            state.dirty = true;
-          }
+          recallComplete = true;
         }
       }
+    } catch (err) {
+      recallFault ??= err;
     } finally {
-      db.close();
+      try { db.close(); } catch (err) { recallFault ??= err; }
     }
 
     if (recallFault) {
-      // Same trace and outcome the outer handler gives any other fault, on
-      // every run — but the guard half, already evaluated, is still emitted.
-      try { process.stderr.write(`[memesh pre-edit-recall] ${recallFault?.message || recallFault}\n`); } catch {}
-      record('error', hookErrorReason(recallFault));
-      if (guardMatches.length === 0) return pass();
-      // Return the warning through the same single-response path as healthy targets.
+      const reportFault = () => {
+        try { process.stderr.write(`[memesh pre-edit-recall] ${recallFault?.message || recallFault}\n`); } catch {}
+        record('error', hookErrorReason(recallFault));
+      };
+      if (guardMatches.length === 0) {
+        reportFault();
+        return pass();
+      }
       const faultToolLabel = data.tool_name === 'Write' ? 'Write' : 'Edit';
       const context = buildReferenceContext(guardWarningLines(guardMatches, faultToolLabel));
-      recordGuardFires(dbPath, guardMatches.map((g) => g.lessonId));
+      batch.afterOutput.push(() => {
+        reportFault();
+        recordGuardFires(dbPath, guardMatches.map((g) => g.lessonId));
+      });
       return context;
+    }
+
+    if (recallComplete && throttleFile && !state.denied) {
+      state.seenFiles.push(fileKey);
+      if (state.seenFiles.length > 100) state.seenFiles = state.seenFiles.slice(-50);
+      state.addedKeys.push(fileKey);
+      state.dirty = true;
     }
 
     if (guardMatches.length === 0 && recallLines.length === 0) {
@@ -635,15 +642,10 @@ function recallFile(data, batch) {
     // `writes` counts. guard-check.js does the same thing for the same
     // reason. A run of skips here is normal; a long run of them on a machine
     // that edits files daily is not (#327).
-    record('notified', notifiedReason, `injected:${guardMatches.length}g+${recallLines.length}r`);
-    // The fire counter is written LAST, so nothing it does can stand between
-    // a matched guard and its warning. It opens its own writable handle and
-    // waits at most `GUARD_COUNTER_WAIT_MS` for the write lock: another writer
-    // still holding it after that skips the count (reported on stderr)
-    // instead of holding this process until the host's timeout kills it.
-    if (guardMatches.length > 0) {
+    batch.afterOutput.push(() => {
+      record('notified', notifiedReason, `injected:${guardMatches.length}g+${recallLines.length}r`);
       recordGuardFires(dbPath, guardMatches.map((g) => g.lessonId));
-    }
+    });
     return context;
   } catch (err) {
     // Never crash Claude Code, but trace — peer hooks (post-commit,

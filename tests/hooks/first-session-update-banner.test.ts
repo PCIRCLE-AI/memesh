@@ -126,6 +126,27 @@ describe('#540: update warning on the first session', () => {
   });
 
   describe.each(DATABASES)('on %s', (_label, makeDatabase) => {
+    it('#543 removes an expired refresh marker without touching current, fresh or unrelated entries', () => {
+      const { home, dbPath } = fresh();
+      makeDatabase(dbPath);
+      const dir = memeshDirOf(home);
+      const oldMarker = 'last-fresh-refresh.0.1.0.lock';
+      const freshMarker = 'last-fresh-refresh.0.2.0.lock';
+      const current = `last-fresh-refresh.${VERSION}.lock`;
+      const unrelated = 'last-fresh-refresh.not-a-version.lock';
+      const folder = 'last-fresh-refresh.0.3.0.lock';
+      for (const name of [oldMarker, freshMarker, current, unrelated]) fs.writeFileSync(path.join(dir, name), 'marker');
+      fs.mkdirSync(path.join(dir, folder));
+      const old = new Date(Date.now() - 8 * 86400_000);
+      for (const name of [oldMarker, unrelated, folder]) fs.utimesSync(path.join(dir, name), old, old);
+
+      run(home, dbPath);
+
+      expect(names(home)).not.toContain(oldMarker);
+      expect(names(home)).toEqual(expect.arrayContaining([freshMarker, current, unrelated, folder]));
+      expect(fs.readFileSync(path.join(dir, current), 'utf8')).toBe('marker');
+    });
+
     it('the first session that has a database starts the check, is silent once, and the next session speaks if there is still no answer', async () => {
       const deadline = Date.now() + 55_000;
       const remaining = (cleanup = false) => Math.max(0, deadline - Date.now() - (cleanup ? 0 : 10_000));

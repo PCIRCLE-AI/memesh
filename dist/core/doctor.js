@@ -383,12 +383,15 @@ function inspectHooksConfig(packageRoot, platform, existsSyncImpl, readFileSyncI
         createCheck('hook-scripts', 'Hook scripts', 'pass', `All ${scriptPaths.length} hook scripts are present${platform === 'win32' ? '' : ' and executable'}.`),
     ];
 }
+const CODEX_HOOK_TRUST_GUIDANCE = 'In the current workspace, open Codex CLI and use /hooks to review the MeMesh hooks and trust those you want to run.';
 function inspectHookWiring(existsSyncImpl, readFileSyncImpl, memeshDir, hosts, installChannel, installedPluginsPath, pluginHost) {
     const markerPath = path.join(memeshDir, 'install-hooks.json');
     if (!existsSyncImpl(markerPath)) {
         if (installChannel === 'plugin-marketplace') {
-            const runtime = pluginHost === 'codex' ? 'Codex CLI' : 'Claude Code';
-            return createCheck('hook-wiring', 'Hooks wired into Claude Code', 'pass', `Wired via the ${runtime} plugin runtime (this is a plugin-marketplace install). The install-hooks marker is not used on this install path.`);
+            if (pluginHost === 'codex') {
+                return createInfo('hook-wiring', 'Codex CLI hook trust', `MeMesh is in the Codex plugin cache. Hook trust for this workspace is unknown. ${CODEX_HOOK_TRUST_GUIDANCE}`);
+            }
+            return createCheck('hook-wiring', 'Hooks wired into Claude Code', 'pass', 'Wired via the Claude Code plugin runtime (this is a plugin-marketplace install). The install-hooks marker is not used on this install path.');
         }
         if (detectPluginRuntime(installedPluginsPath)) {
             return createCheck('hook-wiring', 'Hooks wired into Claude Code', 'pass', 'Wired via the Claude Code plugin runtime (found in installed_plugins.json). This copy is not the one doing the capturing — the plugin manages the hooks.');
@@ -1845,7 +1848,7 @@ export async function runDoctor(options) {
     if (claudePluginCacheDetected) {
         checks.push(inspectClaudeChannelRegistration(existsSyncImpl, readFileSyncImpl));
     }
-    const captureWired = wiring.status === 'pass'
+    const captureWired = !wiring.informational && wiring.status === 'pass'
         && (wiring.params === undefined || wiring.params.captureWired === 1);
     const openForActivity = databaseContention === undefined ? openDatabaseImpl : () => { throw databaseContention; };
     checks.push(inspectHookActivity(openForActivity, safeCloseDatabaseImpl, existsSyncImpl, statSyncImpl, captureWired));
@@ -1878,7 +1881,12 @@ export async function runDoctor(options) {
         checks.push(await inspectHttpProbe(httpBaseUrl, fetchImpl));
     }
     const hostState = hostFixState(hosts);
-    const finalChecks = checks.map((check) => withHostFix(check, hostState));
+    const finalChecks = checks.map((check) => {
+        if (wiring.informational && check.code && NOT_WIRED_CODES.has(check.code)) {
+            return { ...check, fix: CODEX_HOOK_TRUST_GUIDANCE };
+        }
+        return withHostFix(check, hostState);
+    });
     return {
         status: summarizeOverallStatus(checks),
         checks: finalChecks,

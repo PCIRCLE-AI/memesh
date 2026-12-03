@@ -517,6 +517,31 @@ describe('Stop conversation capture', () => {
     expect(run!.run_count, 'a run that landed nothing must not stamp on top of the first run').toBe(1);
   });
 
+  it('#377 records unreadable metadata without replacing the saved conversation', () => {
+    const payload = {
+      session_id: 'damaged-metadata-session', prompt_id: 'same-prompt',
+      cwd: '/tmp/myproject', last_assistant_message: 'Previously saved assistant reply',
+    };
+    runHook(payload);
+    const damaged = '{"forgotten_observation_hashes":["unrecoverable"]';
+    const setup = new Database(dbPath);
+    setup.prepare("UPDATE entities SET metadata = ? WHERE type = 'conversation'").run(damaged);
+    setup.close();
+
+    runHook({ ...payload, last_assistant_message: 'Replacement must not be stored' });
+
+    const db = openDb();
+    const row = db.prepare("SELECT title, metadata FROM entities WHERE type = 'conversation'").get();
+    const captions = db.prepare('SELECT content FROM observations ORDER BY id').all();
+    db.close();
+    expect(row).toEqual({ title: payload.last_assistant_message, metadata: damaged });
+    expect(captions).toEqual([{ content: payload.last_assistant_message }]);
+    const log = fs.readFileSync(path.join(testDir, 'hook-outcomes.jsonl'), 'utf8');
+    expect(log.split('\n').filter(Boolean).map(line => JSON.parse(line))).toContainEqual(expect.objectContaining({
+      hook: 'session-summary', outcome: 'error', reason: 'uncaught MEMESH_CAPTURE_METADATA_INVALID',
+    }));
+  });
+
   it('Scenario: Auto-capture opt-out skips processing', () => {
     writeTranscript([
       { type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Edit', input: { file_path: '/tmp/proj/src/auth.ts' } }] } },

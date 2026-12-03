@@ -9,7 +9,6 @@ import {
   validateSessionStart,
   findUnlistedRecordedHooks,
   validatePostCommitEmptyBatch,
-  isReviewedPostCommitExit,
 } from '../../scripts/audit/hook-outcome-gate.mjs';
 import os from 'os';
 import { spawnSync } from 'child_process';
@@ -24,9 +23,7 @@ describe('capture-hook outcome gate', () => {
   it('fails closed when an empty post-commit batch loses a required record', () => {
     const source = fs.readFileSync(path.resolve('scripts/hooks/post-commit.js'), 'utf8');
     expect(validatePostCommitEmptyBatch(source)).toBe(true);
-    const uncovered = findUncoveredExits(source);
-    expect(uncovered).toHaveLength(1);
-    expect(isReviewedPostCommitExit(source, uncovered[0])).toBe(true);
+    expect(findUncoveredExits(source)).toEqual([]);
     for (const call of [
       "record('skipped', SKIP_REASONS.commitsAlreadyProcessed);",
       "record('skipped', SKIP_REASONS.commitsLeftForNextRun, undefined, remaining);",
@@ -36,7 +33,6 @@ describe('capture-hook outcome gate', () => {
     ]) {
       expect(source).toContain(call);
       expect(validatePostCommitEmptyBatch(source.replace(call, ''))).toBe(false);
-      expect(isReviewedPostCommitExit(source.replace(call, ''), uncovered[0])).toBe(false);
     }
   });
 

@@ -13,12 +13,14 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { getProjectName } from '../../src/core/paths.js';
+import { openDatabase, closeDatabase } from '../../src/db.js';
+import { ingestNoteDirectory } from '../../src/core/note-ingest.js';
 import { projectLabel } from '../../src/core/work-topology.js';
 import { removeTempDir } from '../helpers/temp-dir.js';
 
 const server = fileURLToPath(new URL('../../dist/mcp/server.js', import.meta.url));
 
-async function session(runtime: string, extraEnv: Record<string, string>, roots: string[] | 'throws' | null) {
+async function session(runtime: string, extraEnv: Record<string, string>, roots: string[] | 'throws' | 'hangs' | null) {
   const env = {
     HOME: runtime, USERPROFILE: runtime, MEMESH_DIR: runtime,
     MEMESH_DB_PATH: path.join(runtime, 'memory.db'),
@@ -27,16 +29,20 @@ async function session(runtime: string, extraEnv: Record<string, string>, roots:
     ...extraEnv,
   };
   const client = new Client({ name: 'project-context-test', version: '1' }, roots ? { capabilities: { roots: {} } } : undefined);
-  if (roots === 'throws') client.setRequestHandler(ListRootsRequestSchema, async () => { throw new Error('roots unavailable'); });
+  if (roots === 'throws') client.setRequestHandler(ListRootsRequestSchema, async () => { throw new Error('raw client diagnostic'); });
+  else if (roots === 'hangs') client.setRequestHandler(ListRootsRequestSchema, () => new Promise<never>(() => {}));
   else if (roots) client.setRequestHandler(ListRootsRequestSchema, async () => ({ roots: roots.map(r => ({ uri: pathToFileURL(r).href })) }));
   const cwd = fs.realpathSync(fs.mkdtempSync(path.join(runtime, 'server-cwd-')));
-  await client.connect(new StdioClientTransport({ command: process.execPath, args: [server], cwd, env, stderr: 'pipe' }));
+  const transport = new StdioClientTransport({ command: process.execPath, args: [server], cwd, env, stderr: 'pipe' });
+  let diagnostics = '';
+  transport.stderr?.on('data', (chunk) => { diagnostics += String(chunk); });
+  await client.connect(transport);
   const tool = async (name: string, args: Record<string, unknown>) => {
     const r = await client.callTool({ name, arguments: args }, undefined, { timeout: 30000 });
     return { isError: r.isError === true, text: (r.content as Array<{ text?: string }>)[0]?.text ?? '' };
   };
   const call = (args: Record<string, unknown>) => tool('task_state', args);
-  return { client, call, tool };
+  return { client, call, tool, diagnostics: () => diagnostics };
 }
 
 it('task_state without a project follows the launch root, then the workspace root, and is refused when unbound', async () => {
@@ -73,6 +79,18 @@ it('task_state without a project follows the launch root, then the workspace roo
       expect(refused.text).toMatch(/^workspace_unavailable: .*did not return them/);
       expect(JSON.parse((await unreadable.call({ project: getProjectName(a) })).text).state.goal).toBe('ship A');
     } finally { await unreadable.client.close(); }
+    // stdout replies and stderr diagnostics travel on separate pipes.
+    expect(unreadable.diagnostics()).toContain('roots/list failed');
+    expect(unreadable.diagnostics()).not.toContain('raw client diagnostic');
+    expect(unreadable.diagnostics().match(/roots\/list failed/g)).toHaveLength(1);
+
+    const timedOut = await session(runtime, { MEMESH_PROJECT_ROOT: a }, 'hangs');
+    try {
+      const refused = await timedOut.call({ goal: 'overwrite A while roots are unavailable' });
+      expect(refused.isError).toBe(true);
+      expect(refused.text).toMatch(/^workspace_unavailable: .*did not return them/);
+    } finally { await timedOut.client.close(); }
+    expect(timedOut.diagnostics()).toContain('roots/list timed out');
 
     const conflicting = await session(runtime, { MEMESH_PROJECT_ROOT: a }, [b]);
     try {
@@ -93,7 +111,23 @@ it('learn and a default recall follow the bound project, survive a restart, and 
   // A lesson is shared by every project: other projects' sessions see it too.
   const notLesson = (n: string) => !n.startsWith('lesson-');
   const hasLessonOfA = (list: string[]) => list.some(n => n.startsWith(`lesson-${getProjectName(a)}-`));
+  const privateTopic = 'Synthetic violet rehearsal';
+  const checkTopic = async (host: Awaited<ReturnType<typeof session>>, visible: boolean) => {
+    const recall = await host.tool('recall', { query: 'violet' });
+    const topics = await host.tool('user_patterns', { categories: ['strengths'] });
+    expect(recall.isError || topics.isError).toBe(false);
+    expect(recall.text.includes(privateTopic)).toBe(visible);
+    expect(topics.text.includes(privateTopic)).toBe(visible);
+  };
   try {
+    const notes = fs.mkdtempSync(path.join(runtime, 'notes-'));
+    fs.writeFileSync(path.join(notes, 'decision.md'), [
+      '---', 'name: violet-note', 'description: ' + privateTopic, 'metadata:', '  type: decision',
+      '---', 'Why: Rehearse this decision within the project.',
+    ].join('\n'));
+    openDatabase(path.join(runtime, 'memory.db'));
+    try { ingestNoteDirectory({ dir: notes, trusted: true, project: getProjectName(a) }); }
+    finally { closeDatabase(); }
     const seed = await session(runtime, { MEMESH_PROJECT_ROOT: a }, null);
     try {
       for (const [name, extra] of [
@@ -111,6 +145,7 @@ it('learn and a default recall follow the bound project, survive a restart, and 
     // A new server process bound to A reads what the previous one wrote.
     const inA = await session(runtime, {}, [a]);
     try {
+      await checkTopic(inA, true);
       const hits = names((await inA.tool('recall', { query: 'zebra' })).text);
       expect(hits.filter(n => !n.startsWith('lesson-'))).toEqual(['zebra-a', 'zebra-global']);
       expect(hits.some(n => n.startsWith(`lesson-${getProjectName(a)}-`))).toBe(true);
@@ -118,6 +153,7 @@ it('learn and a default recall follow the bound project, survive a restart, and 
 
     const inB = await session(runtime, { MEMESH_PROJECT_ROOT: b }, null);
     try {
+      await checkTopic(inB, false);
       const seenByB = names((await inB.tool('recall', { query: 'zebra' })).text);
       expect(seenByB.filter(notLesson)).toEqual(['zebra-b', 'zebra-global']);
       expect(hasLessonOfA(seenByB)).toBe(true);
@@ -133,6 +169,7 @@ it('learn and a default recall follow the bound project, survive a restart, and 
     const unbound = await session(runtime, {}, null);
     try {
       const all = () => unbound.tool('recall', { cross_project: true, include_archived: true, limit: 100 });
+      await checkTopic(unbound, false);
       const before = names((await all()).text);
       // Unbound, a default recall searches memories with no project and global ones, and says so.
       for (const blank of [{}, { tag: '' }]) {

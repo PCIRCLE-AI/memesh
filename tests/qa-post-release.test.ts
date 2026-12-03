@@ -71,7 +71,7 @@ describe('registry acceptance', () => {
     expect(result.fix).toMatch(/gh release edit v4\.8\.2 --prerelease=false/);
     expect(result.fix).toMatch(/gh run list --workflow publish-npm\.yml/);
     expect(result.fix).toMatch(/gh run rerun/);
-    expect(result.fix).toMatch(/promote job's log/);
+    expect(result.fix).toMatch(/released event.*promote job/);
     expect(result.fix).not.toMatch(/npm dist-tag add/);
   });
 
@@ -84,7 +84,8 @@ describe('registry acceptance', () => {
     const result = evaluateRegistry(trial, '4.9.4', 'next');
     expect(result.ok).toBe(false);
     expect(result.fix).toMatch(/already published/);
-    expect(result.fix).not.toMatch(/re-run the publish/i);
+    expect(result.fix).toMatch(/stop and report/i);
+    expect(result.fix).not.toMatch(/gh run rerun/);
     expect(result.fix).not.toMatch(/npm dist-tag add/);
     expect(result.fix).not.toMatch(/gh release edit/);
   });

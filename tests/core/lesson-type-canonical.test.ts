@@ -72,7 +72,7 @@ describe('every createEntity writer stores a lesson as lesson_learned (#451)', (
 });
 
 describe('listByType canonicalizes the requested type (#451)', () => {
-  // GET /api/entities?type= (src/transports/http/server.ts) calls
+  // GET /v1/entities?type= (src/transports/http/server.ts) calls
   // KnowledgeGraph.listByType directly with the query string's `type`
   // value. After the migration renames existing rows, `?type=lesson` or
   // `?type=mistake` must still find them under their new `lesson_learned`

@@ -1,6 +1,7 @@
 export declare const UP_TO_DATE_REFRESH_MS: number;
 export declare const UPGRADE_AVAILABLE_REFRESH_MS: number;
 export declare const ANSWER_VALID_MS: number;
+export declare function pruneExpiredRefreshMarkers(dir: string, currentVersion: string, nowMs: number): void;
 export interface UpdateCheckCacheLike {
     currentVersion?: string | null;
     latestVersion?: string | null;

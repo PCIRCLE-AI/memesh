@@ -69,6 +69,7 @@ export declare function prioritizeDecisions<T extends {
 export declare const TASK_STATE_DISPLAY_MAX_CHARS = 1200;
 export declare function boundTaskStateLines(lines: readonly string[]): string[];
 export declare function hasBriefingContent(lines: readonly string[]): boolean;
+export declare function sanitizeReferenceLine(line: string | null | undefined): string;
 export declare function buildReferenceContext(memoryLines: ReadonlyArray<string | null | undefined>): string;
 export declare const MAX_OPENING_CONTEXT_BYTES = 8000;
 export declare function buildOpeningContext(taskLines: readonly string[], tailLines: readonly string[], remainingLines: readonly string[], reservedBytes?: number): {

@@ -102,8 +102,13 @@ function heading(project) {
     const where = project === null ? '' : ` in ${jsonStringLiteral(projectLabel(project))}`;
     return `Recently written memories${where} (newest first; recall a [mem:id] to read one):`;
 }
-export function buildRecentIndex(db, project, asOf = Date.now(), scope = null) {
+export function buildRecentIndex(db, project, asOf = Date.now(), scope = null, rankedLines = []) {
     const pool = readRecentPool(db, projectAliases(project, scope), asOf);
-    const body = pool.map(recentLine);
-    return { poolIds: pool.map((r) => r.id), shown: pool, lines: pool.length === 0 ? [] : [heading(project), ...body] };
+    const rankedIds = new Set(rankedLines.flatMap(line => {
+        const match = /^- .* \[mem:(\d+)\]$/u.exec(line);
+        return match ? [Number(match[1])] : [];
+    }));
+    const shown = pool.filter(row => !rankedIds.has(row.id));
+    const body = shown.map(recentLine);
+    return { poolIds: pool.map((r) => r.id), shown, lines: shown.length === 0 ? [] : [heading(project), ...body] };
 }

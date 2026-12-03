@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { execFileSync, execFile, spawn } from 'child_process';
+import { execFileSync, execFile, spawnSync, spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
@@ -516,6 +516,18 @@ DatabaseSync.prototype.prepare = function(sql) {
     expect(rows[0].run).not.toBe(rows[1].run);
   });
 
+  it.each([['1', 'claude-code'], ['', 'unknown']])('reports a stale plugin root only for an unidentified host (%s)', (claude, host) => {
+    const child = spawnSync(process.execPath, [path.resolve('scripts/hooks/post-commit.js')], {
+      input: JSON.stringify({ tool_name: 'Read', cwd: repoDir }),
+      encoding: 'utf8',
+      env: { MEMESH_DIR: memeshDir, HOME: testDir, USERPROFILE: testDir,
+        PLUGIN_ROOT: path.join(testDir, 'missing'), CLAUDECODE: claude },
+    });
+    expect(child.status).toBe(0);
+    expect(records('post-commit').map(row => row.host)).toEqual([host]);
+    expect(child.stderr.includes('PLUGIN_ROOT could not be resolved')).toBe(host === 'unknown');
+  });
+
   it('post-commit records a SKIPPED reason when a commit-like command has no resolvable HEAD', () => {
     // The command claims to be a commit, but this empty repository has no
     // HEAD. That is now distinct from a successful quiet commit, which the
@@ -681,12 +693,15 @@ DatabaseSync.prototype.prepare = function(sql) {
     }
   });
 
-  it('pre-edit-recall records a SKIPPED when the tool input has no file path', () => {
-    runHook('pre-edit-recall', { tool_name: 'Edit', tool_input: {} });
+  it.each([
+    ['Edit', 'Edit'], ['NotebookEdit', 'NotebookEdit'], ['apply_patch', 'apply_patch'],
+    ['mcp__private_server__write', 'MCP tool'], ['custom-private-tool', 'other tool'],
+  ])('attributes a missing edit path without logging arbitrary tool names (%s)', (tool, label) => {
+    runHook('pre-edit-recall', { tool_name: tool, tool_input: {} });
     const rows = records('pre-edit-recall');
     expect(rows.length, 'pre-edit-recall left no record').toBe(1);
     expect(rows[0].outcome).toBe('skipped');
-    expect(rows[0].reason).toBe('no file_path in the tool input');
+    expect(rows[0].reason).toBe('no file_path in the tool input (' + label + ')');
   });
 
   it('user-prompt-intent records its explicit capture skip when conversation identity is absent', () => {

@@ -813,7 +813,7 @@ to npm. The previous public release is 4.10.5.
   needed no change (it only serialises the result object). Both surfaces
   now call the same `hasBriefingContent` rule (`src/core/work-topology.ts`).
 
-## [4.10.1] — 2026-09-14
+## [4.10.1] — 2026-09-20
 
 Includes the changes documented under 4.10.0 below; 4.10.0 was not published
 to npm. The previous public release is 4.9.4.
@@ -856,12 +856,8 @@ to npm. The previous public release is 4.9.4.
   unchanged heads leave explicit hook outcome records instead of silently
   looking like a broken hook. See
   `docs/postmortems/2026-09-14-quiet-commit-capture.md`.
-- **The isolated release suite now owns its npm cache.** The release runner
-  no longer inherits a maintainer's `~/.npm` cache when nested tests execute
-  `npm pack`, so local ownership damage cannot turn an otherwise isolated
-  release check into an `EPERM` failure. A source contract pins the private
-  cache wiring. See
-  `docs/postmortems/2026-09-13-isolated-suite-npm-cache.md`.
+- The release suite uses its own npm cache, so permissions on the user's
+  cache no longer cause isolated package tests to fail.
 - **Dashboard auto-repair permission failures now explain the next action.**
   Config and plugin-cache repairs that cannot create their required local
   files return a stable `operation.permission-denied` error with fixed,
@@ -871,18 +867,8 @@ to npm. The previous public release is 4.9.4.
   regression gate covers direct filesystem errors, the plugin upgrade-lock
   failure, unrelated failures, path redaction, and retry availability. See
   `docs/postmortems/2026-09-13-dashboard-auto-repair-permission.md`.
-- **A later Stop in the same session updates its session insights instead of
-  freezing them (#322).** `session-summary.js` runs on `Stop`, which fires at
-  the end of every turn, not once per session; a guard added for #240 froze a
-  session's `session-<id>-*` memories at their first Stop to stop them from
-  duplicating the same sentences forever. `captureEntity` gains a `replace`
-  mode that restates an entity's observations and tags instead of appending
-  or skipping, so a long session's memory now reflects its latest state.
-  `replace` also now recognises an entity the user `forget`-archived and
-  leaves it untouched instead of silently undoing the `forget`, and the
-  hook's outcome record no longer claims a write ("wrote") when every rule
-  that matched targeted an archived entity, or names an entity it cannot
-  actually vouch for.
+- Later turns update session insights while preserving memories archived
+  with `forget`. The hook reports a write only when it changes a memory (#322).
 
 ## [4.10.0] — 2026-09-11
 

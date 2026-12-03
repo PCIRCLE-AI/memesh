@@ -22,6 +22,7 @@
 import { existsSync } from 'fs';
 import {
   buildReferenceContext,
+  emitPreToolUseContext,
   getDbPath,
   HOOK_BUSY_TIMEOUT_MS,
   loadActiveGuards,
@@ -54,22 +55,22 @@ function record(outcome, reason, entity) {
 let input = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => { input += chunk; });
-process.stdin.on('end', () => {
+process.stdin.on('end', async () => {
   try {
     const data = JSON.parse(input);
     payload = data;
     const command = data?.tool_input?.command;
     if (!command || typeof command !== 'string') {
       record('skipped', SKIP_REASONS.noBashCommand);
-      return pass();
+      return;
     }
     if (hookNodeProblem('guard-check')) {
       record('error', NODE_TOO_OLD_REASON);
-      return pass();
+      return;
     }
     if (!existsSync(dbPath)) {
       record('skipped', SKIP_REASONS.noDatabaseForGuards);
-      return pass();
+      return;
     }
 
     // `readOnly`, not `readonly`: node:sqlite ignores the lowercase
@@ -82,6 +83,7 @@ process.stdin.on('end', () => {
     db.pragma(`busy_timeout = ${HOOK_BUSY_TIMEOUT_MS}`);
     let matches;
     let guardReadError = null;
+    let guardCloseError = null;
     try {
       // A guard whose stored pattern no longer compiles is recorded, not
       // skipped in silence (#523): the outcome names the lesson so the
@@ -89,39 +91,32 @@ process.stdin.on('end', () => {
       matches = matchingGuards(loadActiveGuards(db, 'Bash', (err) => { guardReadError = err; }), 'Bash', command, (guard, err) =>
         record('error', `guard skipped: ${hookCaughtReason(err)}`, `lesson:${guard.lessonId}`));
     } finally {
-      db.close();
+      try { db.close(); } catch (err) { guardCloseError = err; }
     }
     // #560: an unreadable guard store is not "no guard matched" — every guard
     // has stopped, and the record must say so.
     if (guardReadError) {
       try { process.stderr.write(`[memesh guard-check] guards could not be read: ${guardReadError?.message || guardReadError}\n`); } catch {}
       record('error', `guards unreadable: ${hookErrorReason(guardReadError)}`);
-      return pass();
+      return;
     }
     if (!matches || matches.length === 0) {
+      if (guardCloseError) throw guardCloseError;
       record('skipped', SKIP_REASONS.noGuardMatched);
-      return pass();
+      return;
     }
 
-    recordGuardFires(dbPath, matches.map((g) => g.lessonId));
+    await emitPreToolUseContext(buildReferenceContext(guardWarningLines(matches, 'Bash')));
+    if (guardCloseError) {
+      try { process.stderr.write(`[memesh guard-check] ${guardCloseError?.message || guardCloseError}\n`); } catch {}
+      record('error', hookErrorReason(guardCloseError));
+    }
     record('notified', undefined, `guard-fires:${matches.length}`);
-
-    console.log(JSON.stringify({
-      hookSpecificOutput: {
-        hookEventName: 'PreToolUse',
-        additionalContext: buildReferenceContext(guardWarningLines(matches, 'Bash')),
-      },
-    }));
-    process.exit(0);
+    recordGuardFires(dbPath, matches.map((g) => g.lessonId));
   } catch (err) {
     // Never crash Claude Code, but trace — a silent break here means
     // every accepted guard stops firing and nothing reports it.
     try { process.stderr.write(`[memesh guard-check] ${err?.message || err}\n`); } catch {}
     record('error', hookErrorReason(err));
-    pass();
   }
 });
-
-function pass() {
-  process.exit(0);
-}

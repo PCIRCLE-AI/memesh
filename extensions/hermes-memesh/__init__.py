@@ -117,19 +117,17 @@ class MemeshProvider(MemoryProvider):
         self._register_message_session(session_id)
 
     def system_prompt_block(self) -> str:
-        # Deliberately minimal. Recall/storage already happen automatically
-        # via prefetch()/sync_turn() on every turn — this block must not
-        # read as an invitation to proactively reorganize memory (built-in
-        # MEMORY.md/USER.md included). It exists only so the model knows
-        # explicit memesh_* tools are available and that saving is on by default.
+        # Automatic recall can return no useful context. Keep the explicit
+        # fallback separate from any instruction to reorganize memory files.
         return (
-            "MeMesh auto-recalls relevant memory each turn; you don't need "
-            "to call memesh_recall yourself for that. Saving is on by "
+            "When automatic recall is enabled, MeMesh can look up relevant "
+            "memory each turn. If you need earlier context and it is missing "
+            "from what MeMesh supplied, call memesh_recall. Saving is on by "
             "default: call memesh_remember for the decisions, preferences, "
-            "lessons and facts that come up, without waiting to be asked; "
-            "use memesh_recall/memesh_forget when the user asks to find or "
-            "remove a specific stored memory, not as a cue to "
-            "reorganize or rewrite existing memory files."
+            "lessons and facts that come up, without waiting to be asked. "
+            "Use memesh_recall when asked to find a memory and memesh_forget "
+            "when asked to remove a specific stored memory. Leave existing "
+            "memory files alone unless the user asks you to change them."
         )
 
     def _drain_turns_before_exit(self) -> None:

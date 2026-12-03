@@ -2571,6 +2571,38 @@ var MEMBERSHIP_ACK_MAX_BYTES = 512;
 var MEMBERSHIP_DEADLINE_MS = 5e3;
 var NETWORK = /^[0-9a-f]{32}$/;
 var MACHINE = /^[0-9a-f]{64}$/;
+function confirmsLeave(ack, expected) {
+  return !ack.member && ack.roster_version >= verifyRoster(signedRosterOf(expected), expected.owner_id, expected.network_id).version;
+}
+var MembershipReplyMissed = class extends Error {
+  original;
+  constructor(original) {
+    super(original instanceof Error ? original.message : String(original));
+    this.original = original;
+  }
+};
+async function leaveWithConfirmation(expected, request2) {
+  let original;
+  let ack;
+  try {
+    ack = await request2("leave-self");
+  } catch (error) {
+    if (!(error instanceof MembershipReplyMissed))
+      throw error;
+    original = error.original;
+    try {
+      ack = await request2("self-status");
+    } catch {
+      throw original;
+    }
+  }
+  if (!confirmsLeave(ack, expected)) {
+    if (original !== void 0)
+      throw original;
+    throw new Error("Owner has not confirmed departure");
+  }
+  return ack;
+}
 function keys(value, expected) {
   return Object.keys(value).sort().join(",") === expected.sort().join(",");
 }
@@ -3590,6 +3622,9 @@ async function serve(dataDir2, dbPath) {
         messageStoreCompletedMs: store && Math.round(store.finished - started),
         messageStoreElapsedMs: store && Math.round(store.finished - store.started)
       });
+      if (frame.op === "leave-self" && finishedMs !== void 0 && readMs === void 0) {
+        throw new MembershipReplyMissed(error);
+      }
       throw error;
     } finally {
       expired = true;
@@ -3651,9 +3686,7 @@ async function serve(dataDir2, dbPath) {
       }
       if (isOwner)
         throw new Error("Owner departure is not supported; no membership was changed.");
-      const ack = await requestMembership(ownerId, { version: 1, op: "leave-self", network_id: expected.network_id }, expected);
-      if (ack.member || ack.roster_version < verifyRoster(signedRosterOf(expected), ownerId, expected.network_id).version)
-        throw new Error("Owner has not confirmed departure");
+      const ack = await leaveWithConfirmation(expected, (op) => requestMembership(ownerId, { version: 1, op, network_id: expected.network_id }, expected));
       if (stopping || !control.stillOurs())
         throw new Error("Bridge changed before departure confirmation");
       clearMembership(db, expected, ack.roster_version);

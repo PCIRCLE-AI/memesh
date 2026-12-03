@@ -1738,6 +1738,37 @@ syncBuiltinESMExports();
       expect(result).toContain('unicode-dir-note');
     });
 
+    it.each(['@', '+', '=', '%', '$'])('recalls paths with %s in a directory without shrinking a wrong path', (symbol) => {
+      const dir = `part${symbol}root`;
+      const filePath = path.join(testDir, dir, 'CLAUDE.md');
+      const db = createTestDb();
+      addEntity(db, 'right-directory-note', `See ${filePath} first`);
+      addEntity(db, 'wrong-directory-note', `See other${symbol}${dir}/CLAUDE.md first`);
+      db.close();
+
+      const result = runHook({ tool_input: { file_path: filePath } });
+      expect(result).toContain('right-directory-note');
+      expect(result).not.toContain('wrong-directory-note');
+    });
+
+    it('preserves the path prefix through bidi markers before the basename', () => {
+      const filePath = path.join(testDir, 'other', 'CLAUDE.md');
+      const db = createTestDb();
+      addEntity(db, 'same-bidi-path', 'See other/\u200eCLAUDE.md first');
+      addEntity(db, 'unrelated-bidi-path', 'See docs/\u200eCLAUDE.md first');
+      addEntity(db, 'override-bidi-path', 'See other/\u202eCLAUDE.md first');
+      db.close();
+
+      const result = runHook({ tool_input: { file_path: filePath } });
+      expect(result).toContain('same-bidi-path');
+      expect(result).not.toContain('unrelated-bidi-path');
+      expect(result).not.toContain('override-bidi-path');
+      const { containsFileNameLiterally } = require('../../scripts/hooks/_shared.js');
+      const editedPath = { relPath: 'other/CLAUDE.md', absPath: '/repo/other/CLAUDE.md' };
+      expect(containsFileNameLiterally('See other/\u200e\u2067CLAUDE.md first', 'CLAUDE.md', editedPath)).toBe(true);
+      expect(containsFileNameLiterally('See docs/\u200e\u2067CLAUDE.md first', 'CLAUDE.md', editedPath)).toBe(false);
+    });
+
     it('(round 4, finding 3) documented decision: a non-ASCII letter directly before an ASCII basename is a bare mention, not a boundary break', () => {
       // Explicit, tested statement of the round-3 behaviour Codex asked to
       // be made a decision rather than an accident: FILENAME_EMBED_BEFORE
@@ -2221,6 +2252,27 @@ syncBuiltinESMExports();
 
       const result = runHook({ tool_input: { file_path: path.join(testDir, 'docs', 'CLAUDE.md') } });
       expect(result).toContain('query-string-note');
+    });
+
+    it('a GitHub blob URL naming the edited path is injected through the hook', () => {
+      execFileSync('git', ['-C', testDir, 'init'], { stdio: 'ignore' });
+      const db = createTestDb();
+      addEntity(db, 'github-blob-note', 'See https://github.com/o/r/blob/main/CLAUDE.md for details');
+      db.close();
+
+      const result = runHook({ cwd: testDir, tool_input: { file_path: path.join(testDir, 'CLAUDE.md') } });
+      expect(result).toContain('github-blob-note');
+    });
+
+    it('accepts a GitHub blob URL only when its repository path names the edited file', () => {
+      const { containsFileNameLiterally } = require('../../scripts/hooks/_shared.js');
+      const rootFile = { relPath: 'CLAUDE.md', absPath: '/repo/CLAUDE.md' };
+      const nestedFile = { relPath: 'docs/CLAUDE.md', absPath: '/repo/docs/CLAUDE.md' };
+
+      expect(containsFileNameLiterally('See https://github.com/o/r/blob/main/CLAUDE.md', 'CLAUDE.md', rootFile)).toBe(true);
+      expect(containsFileNameLiterally('See https://github.com/o/r/blob/main/docs/CLAUDE.md', 'CLAUDE.md', nestedFile)).toBe(true);
+      expect(containsFileNameLiterally('See https://github.com/o/r/blob/main/docs/CLAUDE.md', 'CLAUDE.md', rootFile)).toBe(false);
+      expect(containsFileNameLiterally('See https://github.com/o/r/blob/main/CLAUDE.md', 'CLAUDE.md', nestedFile)).toBe(false);
     });
 
     describe('(round 8, item 1) containsFileNameLiterally — trailing separator, pure string test', () => {

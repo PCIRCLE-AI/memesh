@@ -22,6 +22,36 @@ export interface MembershipAck {
   roster_version: number;
   member: boolean;
 }
+
+/** A status reply confirms a leave only when this member is absent at least at its current roster version. */
+function confirmsLeave(ack: MembershipAck, expected: NetworkConfig): boolean {
+  return !ack.member && ack.roster_version >= verifyRoster(signedRosterOf(expected), expected.owner_id, expected.network_id).version;
+}
+
+/** The local request send finished, but its membership reply was not read. */
+export class MembershipReplyMissed extends Error {
+  constructor(readonly original: unknown) {
+    super(original instanceof Error ? original.message : String(original));
+  }
+}
+
+/** Leave once; after a locally finished request loses its reply, check status once without sending another leave. */
+export async function leaveWithConfirmation(expected: NetworkConfig, request: (op: 'leave-self' | 'self-status') => Promise<MembershipAck>): Promise<MembershipAck> {
+  let original: unknown;
+  let ack: MembershipAck;
+  try {
+    ack = await request('leave-self');
+  } catch (error) {
+    if (!(error instanceof MembershipReplyMissed)) throw error;
+    original = error.original;
+    try { ack = await request('self-status'); } catch { throw original; }
+  }
+  if (!confirmsLeave(ack, expected)) {
+    if (original !== undefined) throw original;
+    throw new Error('Owner has not confirmed departure');
+  }
+  return ack;
+}
 export interface MembershipAction {
   action: 'leave' | 'remove';
   network_id: string;

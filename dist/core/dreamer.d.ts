@@ -76,7 +76,7 @@ export interface ProposalSummary {
     kind: 'digest' | 'pattern_emergent' | 'relation' | 'guard' | 'product_improvement';
     source_kind: string;
 }
-export declare function listProposals(db: MemeshDatabase, status?: string): ProposalSummary[];
+export declare function listProposals(db: MemeshDatabase, status?: 'pending' | 'applied' | 'rejected' | 'all'): ProposalSummary[];
 export interface ProposalDetail {
     id: number;
     project: string;

@@ -3,13 +3,13 @@ import childProcess from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { syncBuiltinESMExports } from 'node:module';
+import { isMain } from './lib/verify-core.mjs';
 import { buildIsolatedSuiteEnv } from './lib/isolated-env.mjs';
 
 const self = import.meta.url;
 const here = path.dirname(fileURLToPath(self));
-const selfFile = fileURLToPath(self);
 const gate = path.join(here, 'check-entry-points-start.mjs');
 const messages = path.join(here, 'hooks', 'messages.js');
 const childFlag = 'MEMESH_WINDOWS_MESSAGES_ENTRY_DIAG';
@@ -131,9 +131,9 @@ function runDirectController() {
   process.exitCode = result.status ?? 1;
 }
 
-if (same(process.argv[1], selfFile)) {
+if (isMain(self)) {
   runDirectController();
-} else if (process.env[childFlag] === 'child' && same(process.argv[1], messages)) {
+} else if (process.env[childFlag] === 'child' && isMain(pathToFileURL(messages).href)) {
   const started = Date.now();
   const read = fs.readFileSync;
   fs.readFileSync = function tracedRead(file, ...args) {
@@ -163,7 +163,7 @@ if (same(process.argv[1], selfFile)) {
       catch (error) { emit(`${label}-error`, started); throw error; }
     };
   }
-} else if (same(process.argv[1], gate)) {
+} else if (isMain(pathToFileURL(gate).href)) {
   const spawn = childProcess.spawn;
   childProcess.spawn = function tracedSpawn(command, args, options) {
     if (command !== process.execPath || !Array.isArray(args) || !same(args[0], messages)) return spawn.call(this, command, args, options);

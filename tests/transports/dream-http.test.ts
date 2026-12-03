@@ -75,5 +75,8 @@ describe('HTTP Transport: POST /v1/dream/proposals/:id/accept', () => {
     // And the server really did resolve it: rejected, not still pending.
     const row = db.prepare('SELECT status FROM dream_proposals WHERE id = ?').get(id) as { status: string };
     expect(row.status).toBe('rejected');
+    const all = await req('GET', '/v1/dream/proposals?status=all');
+    expect(all.status).toBe(200);
+    expect(all.body.data).toContainEqual(expect.objectContaining({ id, status: 'rejected' }));
   });
 });

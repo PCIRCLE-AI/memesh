@@ -19,7 +19,7 @@
 import fs from 'fs';
 import path from 'path';
 import { redactUserPaths } from './paths.js';
-import { normalizeRegistryVersion } from './semver.js';
+import { compareSemVerPrecedence, normalizeRegistryVersion, parseSemVer } from './semver.js';
 
 /** Re-check an "up to date" answer after this long. */
 export const UP_TO_DATE_REFRESH_MS = 60 * 60 * 1000;
@@ -28,6 +28,25 @@ export const UPGRADE_AVAILABLE_REFRESH_MS = 12 * 60 * 60 * 1000;
 /** A successful answer older than this no longer proves anything. */
 export const ANSWER_VALID_MS = 24 * 60 * 60 * 1000;
 const JUST_UPGRADED_FILE = 'just-upgraded.json';
+
+/** Expire old per-version throttle files without disturbing another live install. */
+export function pruneExpiredRefreshMarkers(dir: string, currentVersion: string, nowMs: number): void {
+  let names: string[];
+  try { names = fs.readdirSync(dir); } catch { return; }
+  const cutoff = nowMs - 7 * 86400_000;
+  for (const name of names) {
+    const previous = /^last-fresh-refresh\.([0-9A-Za-z.+-]+)\.lock$/.exec(name)?.[1];
+    if (!previous || !isStrictlyOlder(previous, currentVersion)) continue;
+    const marker = path.join(dir, name);
+    try {
+      const stat = fs.lstatSync(marker);
+      if (stat.isFile() && stat.nlink === 1 && stat.mtimeMs < cutoff
+        && (typeof process.getuid !== 'function' || stat.uid === process.getuid())) {
+        fs.unlinkSync(marker);
+      }
+    } catch { /* Maintenance must not prevent either install from refreshing. */ }
+  }
+}
 
 /** The shape `update-check.<version>.json` is written in (see version-check.ts). */
 export interface UpdateCheckCacheLike {
@@ -76,27 +95,11 @@ export function staleRunningProcessNotice(runningVersion: string, packageJsonPat
     + `Restart this session (or reconnect this MCP server, e.g. Claude Code's /reload-plugins) to use it.`;
 }
 
-/**
- * True iff `a` is strictly older than `b`. Numeric per dot-separated
- * component (4.2.9 < 4.2.10); a prerelease tag sorts before its release.
- */
+/** Compare versions only when both are valid SemVer. */
 export function isStrictlyOlder(a: string, b: string): boolean {
-  const parse = (v: string) => {
-    const [main, ...rest] = String(v).split(/[-+]/);
-    const nums = main.split('.').map((s) => Number.parseInt(s, 10));
-    return { nums, tail: rest.join('-') };
-  };
-  const pa = parse(a);
-  const pb = parse(b);
-  const len = Math.max(pa.nums.length, pb.nums.length);
-  for (let i = 0; i < len; i++) {
-    const ai = Number.isFinite(pa.nums[i]) ? pa.nums[i] : 0;
-    const bi = Number.isFinite(pb.nums[i]) ? pb.nums[i] : 0;
-    if (ai !== bi) return ai < bi;
-  }
-  if (pa.tail && !pb.tail) return true;
-  if (!pa.tail && pb.tail) return false;
-  return pa.tail < pb.tail;
+  const current = parseSemVer(a);
+  const next = parseSemVer(b);
+  return current !== null && next !== null && compareSemVerPrecedence(current, next) < 0;
 }
 
 function parseIso(value: unknown): number | null {

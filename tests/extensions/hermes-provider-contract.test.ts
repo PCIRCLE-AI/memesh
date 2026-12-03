@@ -173,9 +173,10 @@ describe.skipIf(skipReason !== null)('Hermes MemeshProvider against a real memes
     return JSON.parse(r.stdout) as T[];
   }
 
-  it('is available once memesh is on PATH, and the system prompt block tells the model to save by default', () => {
+  it('tells the model to recall missing context and save by default', () => {
     expect(result.available).toBe(true);
-    expect(result.system_prompt_block).toContain('MeMesh auto-recalls relevant memory each turn');
+    expect(result.system_prompt_block).toContain('When automatic recall is enabled');
+    expect(result.system_prompt_block).toContain('If you need earlier context and it is missing from what MeMesh supplied, call memesh_recall');
     expect(result.system_prompt_block).toContain('Saving is on by default');
     expect(result.system_prompt_block).toContain('remove a specific stored memory');
     expect(result.system_prompt_block).not.toMatch(/only exception|not to save|current_turn/);

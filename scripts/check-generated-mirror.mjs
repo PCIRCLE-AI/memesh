@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { isMain } from './lib/verify-core.mjs';
 import { npmSync } from './lib/npm-bin.mjs';
@@ -90,73 +92,91 @@ export function findOrphanedTypeScriptOutputs(repoRoot) {
     .map(([family, files]) => ({ family, files: files.sort() }));
 }
 
-export function main() {
-  // `npm run build` does not invoke this script, so there is no recursion. CI and
-  // `prepublishOnly` build before calling it and therefore build twice; 4s of
-  // duplicated work is the price of the gate being sound when invoked alone.
-  try {
-    npmSync(['run', 'build'], { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
-  } catch (err) {
-  // stdout AND stderr, and `||` rather than `??`: tsc writes its errors to
-  // STDOUT, and a failing npm run leaves `err.stderr` as an EMPTY STRING, which
-  // `??` does not fall back on. The first version of this piped only stderr and
-  // used `??`, so a real build failure printed the headline and then nothing at
-  // all — a gate that fails correctly but tells you nothing is barely better
-  // than one that passes wrongly.
-  const detail = `${err.stdout ?? ''}${err.stderr ?? ''}`.trim() || err.message;
-  console.error(
-    `✗ build failed, so the committed output cannot be checked against source.\n${detail}`
-  );
-    process.exit(1);
-  }
-
-  const orphans = findOrphanedTypeScriptOutputs(process.cwd());
-  if (orphans.length > 0) {
-    console.error('✗ dist contains compiler output whose authoritative src module no longer exists:');
-    for (const orphan of orphans) {
-      console.error(`  ${orphan.family}: ${orphan.files.join(', ')}`);
-    }
-    process.exit(1);
-  }
-
-  let diff;
-  try {
-    // Compare the rebuild with the candidate in the index. Before commit it
-    // contains staged output; on clean CI/release checkouts it equals HEAD.
-    // Comparing HEAD here deadlocks a pre-commit verify after any source edit.
-    diff = execFileSync('git', ['--no-pager', 'diff', '--stat', '--', ...BUILD_OUTPUTS], {
-      encoding: 'utf8',
-    });
-  } catch (err) {
-    console.error(`✗ could not run git diff on the build outputs: ${err.message}`);
-    process.exit(1);
-  }
-
-// Untracked build output counts too — a NEW compiled file that was never
-// committed is exactly as stale as a modified one, and `git diff` cannot see it.
-  let untracked = '';
-  try {
-    untracked = execFileSync(
-      'git',
-      ['ls-files', '--others', '--exclude-standard', '--', ...BUILD_OUTPUTS],
-      { encoding: 'utf8' }
-    );
-  } catch (err) {
-    console.error(`✗ could not list untracked build output: ${err.message}`);
-    process.exit(1);
-  }
-
-  if (diff.trim() !== '' || untracked.trim() !== '') {
-    console.error(
-      `✗ committed build output is stale — run 'npm run build' and commit the regenerated files.\n` +
-        `  plugin-marketplace installs run dist/ as committed; they never build.\n`
-    );
-    if (diff.trim() !== '') console.error(diff);
-    if (untracked.trim() !== '') console.error(`untracked build output:\n${untracked}`);
-    process.exit(1);
-  }
-
-  console.log(`✓ committed build output (${BUILD_OUTPUTS.join(', ')}) is current`);
+function mirrorFiles(root) {
+  return new Map(filesBelow(root).map(file => [path.relative(root, file), fs.readFileSync(file)]));
 }
 
-if (isMain(import.meta.url)) main();
+export function findGeneratedMirrorDrift(candidateRoot, rebuiltRoot) {
+  const candidate = mirrorFiles(candidateRoot);
+  const rebuilt = mirrorFiles(rebuiltRoot);
+  return [...new Set([...candidate.keys(), ...rebuilt.keys()])]
+    .filter(file => !candidate.has(file) || !rebuilt.has(file) || !candidate.get(file).equals(rebuilt.get(file)))
+    .sort();
+}
+
+function copySourceTree(repoRoot, scratch) {
+  fs.mkdirSync(scratch, { recursive: true });
+  const listed = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+    cwd: repoRoot, encoding: 'buffer', stdio: ['ignore', 'pipe', 'pipe'],
+  }).toString('utf8').split('\0').filter(Boolean);
+  for (const relative of listed) {
+    if (relative === 'node_modules' || relative.startsWith('node_modules/')) continue;
+    if (BUILD_OUTPUTS.some(output => relative === output || relative.startsWith(`${output}/`))) continue;
+    const source = path.join(repoRoot, relative);
+    const target = path.join(scratch, relative);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const stat = fs.lstatSync(source, { throwIfNoEntry: false });
+    if (!stat) continue;
+    if (stat.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(source), target);
+    else fs.copyFileSync(source, target);
+  }
+  for (const output of BUILD_OUTPUTS) {
+    const candidate = path.join(repoRoot, output);
+    if (fs.existsSync(candidate)) fs.cpSync(candidate, path.join(scratch, output), { recursive: true });
+    else fs.mkdirSync(path.join(scratch, output), { recursive: true });
+  }
+  const modules = path.join(repoRoot, 'node_modules');
+  // Bundlers embed resolved dependency paths in source maps and license inventories.
+  if (fs.existsSync(modules)) fs.cpSync(fs.realpathSync(modules), path.join(scratch, 'node_modules'), {
+    recursive: true, verbatimSymlinks: true, mode: fs.constants.COPYFILE_FICLONE,
+  });
+}
+
+export function main() {
+  const repoRoot = process.cwd();
+  const scratchRoot = mkdtempSync(path.join(tmpdir(), 'memesh-generated-mirror-'));
+  const scratch = path.join(scratchRoot, 'tree');
+  try {
+    copySourceTree(repoRoot, scratch);
+    try {
+      npmSync(['run', 'build'], { cwd: scratch, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
+    } catch (err) {
+      const detail = [err.stdout, err.stderr].filter(Boolean).join('').trim() || err.message;
+      console.error('✗ build failed, so the staged output cannot be checked against source.\n' + detail);
+      return 1;
+    }
+
+    const orphans = findOrphanedTypeScriptOutputs(scratch);
+    if (orphans.length > 0) {
+      console.error('✗ dist contains compiler output whose authoritative src module no longer exists:');
+      for (const orphan of orphans) {
+        console.error(`  ${orphan.family}: ${orphan.files.join(', ')}`);
+      }
+      return 1;
+    }
+
+    const drift = BUILD_OUTPUTS.flatMap(output => findGeneratedMirrorDrift(path.join(repoRoot, output), path.join(scratch, output)).map(file => `${output}/${file.split(path.sep).join('/')}`));
+
+    // A local rebuild may be current on disk but missing from the staged candidate.
+    const unstaged = execFileSync('git', ['ls-files', '--modified', '--others', '--exclude-standard', '--', ...BUILD_OUTPUTS], { encoding: 'utf8' }).trim();
+    if (drift.length !== 0 || unstaged !== '') {
+      console.error(
+        `✗ staged build output is stale — run 'npm run build' and commit the regenerated files.\n` +
+          `  plugin-marketplace installs run dist/ as committed; they never build.\n`
+      );
+      if (drift.length !== 0) console.error(drift.map(file => `  ${file}`).join('\n'));
+      if (unstaged !== '') console.error(`unstaged build output:\n${unstaged}`);
+      return 1;
+    }
+
+    console.log(`✓ staged build output (${BUILD_OUTPUTS.join(', ')}) is current`);
+    return 0;
+  } catch (err) {
+    console.error('✗ could not check build output: ' + err.message.split('\n')[0]);
+    return 1;
+  } finally {
+    rmSync(scratchRoot, { recursive: true, force: true });
+  }
+}
+
+if (isMain(import.meta.url)) process.exitCode = main();

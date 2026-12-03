@@ -8,7 +8,9 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   CallToolRequestSchema,
+  ErrorCode,
   ListToolsRequestSchema,
+  McpError,
 } from '@modelcontextprotocol/sdk/types.js';
 import { fileURLToPath } from 'url';
 import { openDatabase, closeDatabase } from '../db.js';
@@ -42,6 +44,7 @@ const server = new Server(
 );
 
 let closing = false;
+const reportedRootFailures = new Set<string>();
 
 // List tools
 server.setRequestHandler(ListToolsRequestSchema, async () => ({
@@ -63,6 +66,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
   // Gemini CLI sends null for an optional field it leaves empty, and an empty
   // tag selects nothing.
   const needsProjectBinding = ((name === 'task_state' || name === 'briefing') && record?.project == null)
+    || (name === 'user_patterns' && (!Array.isArray(record?.categories) || record.categories.length === 0
+      || record.categories.some(category => category === 'strengths' || category === 'learningAreas')))
     // A write or recall that names its project (an id or false) needs no binding.
     || (name === 'learn' && record?.project == null)
     // Optional for forget: resolve a local namesake when bound, while the
@@ -98,9 +103,15 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
           maxTotalTimeout: 3_000,
         });
         workspaceRootUris = listed.roots.map(root => root.uri);
-      } catch {
+      } catch (error) {
         workspaceRootUris = [];
         rootsUnreadable = true;
+        const reason = error instanceof McpError && error.code === ErrorCode.RequestTimeout ? 'timed out' : 'failed';
+        if (!extra.signal.aborted && !reportedRootFailures.has(reason)) {
+          reportedRootFailures.add(reason);
+          // Client errors can include private paths or text. Only report the outcome.
+          process.stderr.write(`[memesh mcp] roots/list ${reason}; workspace binding could not be verified.\n`);
+        }
       }
     }
   }

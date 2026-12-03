@@ -5,7 +5,9 @@ import type { ProjectScope } from './core/project-scope.js';
 export interface SearchResult {
     entities: Entity[];
     fallback: 'index_out_of_date' | null;
+    matchStrategy: TermMatchStrategy | 'recent' | 'no_searchable_terms' | 'index_query_error';
 }
+type TermMatchStrategy = 'any_term' | 'all_terms' | 'fallback_any_term';
 export interface RelationView {
     scope?: ProjectScope;
     namespace?: string;

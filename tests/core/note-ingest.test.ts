@@ -201,7 +201,7 @@ describe('ingestNoteDirectory', () => {
     expect(kg().getEntity('note_b')!.metadata?.replaced_history).toBeUndefined();
   });
 
-  it('a deleted file tags its memory missing and never deletes it; it clears when the file returns', () => {
+  it.each([false, true])('reports a missing note as restored when it returns (changed content: %s)', (changed) => {
     const dir = makeDir({ 'a.md': note('note_a', 'Alpha', 'decision', 'alpha') });
     ingestNoteDirectory({ trusted: false, dir });
     fs.renameSync(path.join(dir, 'a.md'), path.join(fixture.tmpDir, 'a.md.away'));
@@ -215,7 +215,8 @@ describe('ingestNoteDirectory', () => {
     expect(ingestNoteDirectory({ trusted: false, dir }).markedMissing).toEqual([]);
 
     fs.renameSync(path.join(fixture.tmpDir, 'a.md.away'), path.join(dir, 'a.md'));
-    ingestNoteDirectory({ trusted: false, dir });
+    if (changed) fs.writeFileSync(path.join(dir, 'a.md'), note('note_a', 'Alpha', 'decision', 'new text'));
+    expect(ingestNoteDirectory({ trusted: false, dir })).toMatchObject({ restored: ['note_a'], replaced: changed ? ['note_a'] : [] });
     expect(kg().getEntity('note_a')!.tags).not.toContain(NOTE_FILE_MISSING_TAG);
   });
 

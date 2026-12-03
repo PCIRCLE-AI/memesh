@@ -12,15 +12,15 @@ function runGit(cwd, args) {
 const UNCOMMITTED_HASH = /^0+$/;
 export function resolveFileCommits(repoDir, file, opts = {}) {
     const limit = opts.limit ?? 10;
+    if (!existsSync(resolve(repoDir, file))) {
+        return { commits: [], abstention: 'file_not_found' };
+    }
     try {
         runGit(repoDir, ['rev-parse', '--show-toplevel']);
     }
     catch (err) {
         const code = err.code;
         return { commits: [], abstention: code === 'ENOENT' ? 'git_unavailable' : 'not_a_git_repo' };
-    }
-    if (!existsSync(resolve(repoDir, file))) {
-        return { commits: [], abstention: 'file_not_found' };
     }
     try {
         runGit(repoDir, ['ls-files', '--error-unmatch', '--', file]);

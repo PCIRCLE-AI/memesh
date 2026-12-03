@@ -2682,13 +2682,19 @@ describe('doctor', () => {
     expect(activity.code).toBe('hook-activity.never-ran');
   });
 
-  it('hook-activity: FAIL when wired, watched for days, and nothing has ever run', async () => {
+  const noCaptureOutcomes = ((p: fs.PathOrFileDescriptor, ...rest: unknown[]) => {
+    if (typeof p === 'string' && path.basename(p) === 'hook-outcomes.jsonl') return '';
+    return (fs.readFileSync as (...args: unknown[]) => string | Buffer)(p, ...rest);
+  }) as typeof fs.readFileSync;
+
+  it('hook-activity: FAIL when Claude Code capture is wired and nothing has ever run', async () => {
     const packageRoot = createPackageRoot();
     tempRoots.push(packageRoot);
 
     const { result, activity } = await activityCheck({
       ...wiredDoctorArgs(packageRoot, makeDatabase(0, { hookRuns: null, trackingSinceHours: 200 })),
       existsSyncImpl: noMarker,
+      readFileSyncImpl: noCaptureOutcomes,
     });
     // FAIL, not warn: the dashboard only banners fails and warns carrying a
     // fix, and this being a warn is how it stayed invisible for so long.
@@ -2698,7 +2704,38 @@ describe('doctor', () => {
     // Pins the copy too: formatHoursAgo output is embedded in a sentence that
     // once read "in the 8 days ago since tracking began".
     expect(activity.summary).toMatch(/since tracking began 8 days ago/);
+    expect(result.checks.find(c => c.id === 'hook-wiring')).toMatchObject({
+      label: 'Hooks wired into Claude Code', status: 'pass',
+    });
+    expect(result.checks.find(c => c.id === 'capture-liveness')).toMatchObject({
+      status: 'fail', code: 'capture-liveness.never-ran',
+    });
     expect(result.status).toBe('FAIL');
+  });
+
+  it('hook-wiring: a Codex plugin cache leaves workspace hook trust unknown', async () => {
+    await withHosts({ codex: true, codexCommand: true }, async () => {
+      const packageRoot = createPackageRoot(path.join(process.env.CODEX_HOME!, 'plugins', 'cache', 'pcircle-memesh', 'memesh', '4.1.4'));
+      const result = await runDoctor({
+        ...hookActivityDoctorArgs(packageRoot, makeDatabase(0, { hookRuns: null, trackingSinceHours: 200 })),
+        getCurrentInstallChannelImpl: undefined,
+        getInstallChannelSupportImpl: undefined,
+        marketplaceHeadShaImpl: () => null,
+        existsSyncImpl: noMarker,
+        readFileSyncImpl: noCaptureOutcomes,
+      });
+      const wiring = result.checks.find(c => c.id === 'hook-wiring');
+      expect(wiring).toMatchObject({
+        label: 'Codex CLI hook trust', informational: true,
+        summary: expect.stringMatching(/trust.*unknown.*\/hooks/),
+      });
+      expect(wiring?.fixId).toBeUndefined();
+      for (const id of ['hook-activity', 'capture-liveness']) {
+        expect(result.checks.find(c => c.id === id)).toMatchObject({
+          status: 'warn', code: id + '.not-wired', fix: expect.stringContaining('/hooks'),
+        });
+      }
+    });
   });
 
   it('hook-wiring: a wired entry pointing at a DELETED script is a fail, not a healthy wiring', async () => {

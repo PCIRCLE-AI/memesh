@@ -26,7 +26,7 @@ import { bumpKind, currentPolicy, describeUpdatePolicy, policyPermits } from './
 import { findPackageRoot } from './package-root.js';
 import { getCurrentInstallChannel, getInstallChannelSupport } from './install-channel.js';
 import { getLastUpdateCheck } from './version-check.js';
-import { claimJustUpgradedMarker, resolveUpdateNotice, shouldRefreshUpdateCache, type UpdateNotice } from './update-notice.js';
+import { claimJustUpgradedMarker, pruneExpiredRefreshMarkers, resolveUpdateNotice, shouldRefreshUpdateCache, type UpdateNotice } from './update-notice.js';
 
 export const RECENT_HOOK_NOTICE_MS = 10 * 60 * 1000;
 export const CLI_NOTICE_THROTTLE_MS = 24 * 60 * 60 * 1000;
@@ -201,6 +201,7 @@ function spawnCacheRefresh(dir: string, currentVersion: string, now: Date): bool
     const helperUrl = new URL(bundledCli ? '../../core/version-check.js' : '../core/version-check.js', import.meta.url);
     if (!fs.existsSync(fileURLToPath(helperUrl))) return false;
     const tag = /^[0-9A-Za-z.+-]+$/.test(currentVersion) ? currentVersion : 'unknown';
+    pruneExpiredRefreshMarkers(dir, tag, now.getTime());
     marker = path.join(dir, `last-fresh-refresh.${tag}.lock`);
     try {
       if (now.getTime() - fs.statSync(marker).mtimeMs < FRESH_CHECK_THROTTLE_MS) return false;
@@ -214,8 +215,11 @@ function spawnCacheRefresh(dir: string, currentVersion: string, now: Date): bool
       return false; // a sibling won the claim
     }
     const refresh = 'const { getUpdateCheck } = await import(process.argv[1]); await getUpdateCheck(process.argv[2], { preferFresh: true });';
+    // A Windows child holds its cwd open. The volume root lets both the
+    // package and the user's data directory be replaced during a refresh.
     const child = spawn(process.execPath, ['--input-type=module', '--eval', refresh, helperUrl.href, currentVersion], {
-      detached: true, stdio: 'ignore', env: { ...process.env }, windowsHide: true,
+      cwd: path.parse(process.execPath).root, detached: true, stdio: 'ignore',
+      env: { ...process.env, MEMESH_DIR: path.resolve(dir) }, windowsHide: true,
     });
     child.once('error', failed);
     child.unref();

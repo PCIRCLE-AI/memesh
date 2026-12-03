@@ -36,10 +36,10 @@ let ownId: string;
 let earlierId: string;
 
 const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { stdio: 'ignore' });
-const hookContext = (level: 'minimal' | 'standard' = 'minimal'): string => {
+const hookContext = (level: 'minimal' | 'standard' = 'minimal', sessionLimit?: string): string => {
   const out = execFileSync(process.execPath, [hookPath], {
     input: JSON.stringify({ cwd: repo }),
-    env: { PATH: process.env.PATH ?? '', HOME: root, USERPROFILE: root, MEMESH_DB_PATH: dbPath, MEMESH_AUTO_UPDATE: '0', MEMESH_BRIEFING: level },
+    env: { PATH: process.env.PATH ?? '', HOME: root, USERPROFILE: root, MEMESH_DB_PATH: dbPath, MEMESH_AUTO_UPDATE: '0', MEMESH_BRIEFING: level, ...(sessionLimit ? { MEMESH_SESSION_LIMIT: sessionLimit } : {}) },
     encoding: 'utf8',
     timeout: 20000,
   });
@@ -143,7 +143,9 @@ describe('SessionStart reads the project under every id of its checkout', () => 
   });
 
   it('the recent index reads the earlier id too', () => {
-    const context = hookContext('standard');
+    // Leave the newer current-id decision in the one ranked project slot so
+    // the earlier-id decision exercises the index rather than a duplicate.
+    const context = hookContext('standard', '1');
     const index = context.split('Recently written memories')[1] ?? '';
     expect(index, 'the hook printed no index').toBeTruthy();
     expect(index).toContain('Own decision under an earlier id');

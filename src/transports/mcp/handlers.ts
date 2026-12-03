@@ -14,6 +14,7 @@ import { agentRecallEnvelope } from '../../core/recall-agent-view.js';
 import { failureMessage, getDatabase } from '../../db.js';
 import { executeWorkPackage } from '../../core/dreamer.js';
 import { computePatterns } from '../../core/patterns.js';
+import { buildReferenceContext } from '../../core/work-topology.js';
 import { assembleBriefing } from '../../core/briefing.js';
 import { getTaskState, setTaskState } from '../../core/task-state-store.js';
 import {
@@ -214,7 +215,7 @@ export const TOOL_DEFINITIONS = [
         },
         project: {
           anyOf: [{ type: 'string', minLength: 1 }, { const: false }],
-          description: 'The project this memory belongs to. Omit it to use a "project:<id>" tag if you gave one, else the project this session is bound to (MEMESH_PROJECT_ROOT, or the client’s workspace root). Pass false for a memory that belongs to no project — a preference, a general lesson, team knowledge; it needs no binding. With no project, no tag and no binding the call is refused with workspace_unavailable. A write may change only a memory of the same project (or, with false, one that has none).',
+          description: 'Full project ID from the `project` field returned by `briefing` (CLI: `memesh briefing --json`). Use the same ID in `project:<id>` tags. Omit it to use a "project:<id>" tag if you gave one, else the project this session is bound to (MEMESH_PROJECT_ROOT, or the client’s workspace root). Pass false for a memory that belongs to no project — a preference, a general lesson, team knowledge; it needs no binding. With no project, no tag and no binding the call is refused with workspace_unavailable. A write may change only a memory of the same project (or, with false, one that has none).',
         },
       },
       additionalProperties: false,
@@ -239,7 +240,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'recall',
     description:
-      'Search stored knowledge with full-text search, or retrieve exact memory IDs. Use ids (1–20 positive integers) without query, tag or cross_project. ID results report found, archived, unavailable or omitted; only found memories include content and a mem-fetched reference. Retry omitted results individually; an item still omitted on its own cannot fit the response limit. Selectors: `project` (that project, memories with no project, global ones that are not untrusted, and from any project its decisions, lessons and preferences that are not untrusted and not from its memory folder, plus that folder\'s trusted preferences and feedback; false = the same without a project of its own), `tag` (exactly that tag) or `cross_project` (every project; a `tag` given with it is ignored). `project` cannot be combined with `tag` or `cross_project`. With none, it uses the project this session is bound to (MEMESH_PROJECT_ROOT, or the client’s workspace root) the same way, or the same without a project of its own when nothing is bound; the detail of another project (commits, session summaries, handoffs, notes) is never included; a launch or workspace root that is set but cannot be resolved is refused with the reason; the response says what it searched (`scope`) and each result carries its `projects` ([] for none). A result carries `archived_relations_omitted` when it leaves out relations to archived memories (a `supersedes` link is kept, its archived far end too, when that end is in the scope searched); add `include_archived` to see them. Call with no query to list recent memories. One- and two-term queries use OR matching; queries with three or more terms try strict all-term matching first and fall back to OR only when strict matching has no hits, with results ranked by relevance. Results are capped for size: each entity\'s observations+tags at 8 KB, the whole response at 32 KB; a capped entity carries `truncated` with the full shown/total counts, and the response carries `truncated`/`entities_omitted` when anything was cut. `file:*` tags are never included — they exist for pre-edit lookups, not for reading.',
+      'Search stored knowledge with full-text search, or retrieve exact memory IDs. Use ids (1–20 positive integers) without query, tag or cross_project. ID results report found, archived, unavailable or omitted; only found memories include content and a mem-fetched reference. Retry omitted results individually; an item still omitted on its own cannot fit the response limit. Selectors: `project` (that project, memories with no project, global ones that are not untrusted, and from any project its decisions, lessons and preferences that are not untrusted and not from its memory folder, plus that folder\'s trusted preferences and feedback; false = the same without a project of its own), `tag` (exactly that tag) or `cross_project` (every project; a `tag` given with it is ignored). `project` cannot be combined with `tag` or `cross_project`. With none, it uses the project this session is bound to (MEMESH_PROJECT_ROOT, or the client’s workspace root) the same way, or the same without a project of its own when nothing is bound; the detail of another project (commits, session summaries, handoffs, notes) is never included; a launch or workspace root that is set but cannot be resolved is refused with the reason; the response says what it searched (`scope`) and each result carries its `projects` ([] for none). A result carries `archived_relations_omitted` when it leaves out relations to archived memories (a `supersedes` link is kept, its archived far end too, when that end is in the scope searched); add `include_archived` to see them. Each search or recent result has a `reference` such as `[mem:123]`. Call with no query to list recent memories. The keyword index matches any query term and ranks by relevance. Read retrieval.match_strategy for the matching rule actually used, including when a stale index requires a scan. Results are capped for size: each entity\'s observations+tags at 8 KB, the whole response at 32 KB; a capped entity carries `truncated` with the full shown/total counts, and the response carries `truncated`/`entities_omitted` when anything was cut. `file:*` tags are never included — they exist for pre-edit lookups, not for reading.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -253,7 +254,7 @@ export const TOOL_DEFINITIONS = [
         query: {
           type: 'string',
           description:
-            'Search query. One- and two-term queries use OR matching; three or more terms use strict all-term matching first, then OR fallback if strict matching has no hits. Results are ranked by relevance (BM25); only the first 32 surviving terms are used, and words present in most of the corpus are ignored as noise. Leave empty to list recent.',
+            'Search query. The keyword index matches any query term. Results are ranked by relevance (BM25); only the first 32 surviving terms are used, and words present in most of the corpus are ignored as noise. Leave empty to list recent.',
         },
         tag: {
           type: 'string',
@@ -278,7 +279,7 @@ export const TOOL_DEFINITIONS = [
         },
         project: {
           anyOf: [{ type: 'string', minLength: 1 }, { const: false }],
-          description: 'Search this project plus memories with no project, global ones that are not untrusted, and from any project its decisions, lessons and preferences that are not untrusted and not from its memory folder, plus that folder\'s trusted preferences and feedback; false searches the same without a project of its own. Cannot be combined with `tag` or `cross_project`. Omit it to use the bound project.',
+          description: 'Full project ID from the `project` field returned by `briefing` (CLI: `memesh briefing --json`). Use the same ID in `project:<id>` tags. Search this project plus memories with no project, global ones that are not untrusted, and from any project its decisions, lessons and preferences that are not untrusted and not from its memory folder, plus that folder\'s trusted preferences and feedback; false searches the same without a project of its own. Cannot be combined with `tag` or `cross_project`. Omit it to use the bound project.',
         },
       },
       additionalProperties: false,
@@ -287,7 +288,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'forget',
     description:
-      'Archive an entity (soft-delete) or remove a specific observation when the user asks to forget it. A same-project original-name match takes priority, including its qualified name; otherwise uses the supplied name for ordinary forgetting. This is not a project-based refusal to forget an explicitly named memory. Archived entities are hidden from recall but preserved in the database. To remove just one observation, pass the observation parameter.',
+      'Archive an entity (soft-delete) or remove a specific observation when the user asks to forget it. A same-project original-name match takes priority, including its qualified name; otherwise uses the supplied name for ordinary forgetting. This is not a project-based refusal to forget an explicitly named memory. Archived entities are hidden from recall but preserved in the database. To remove just one observation, pass the observation parameter. If the name is not found, use `recall` and retry with the exact `name` from the matching result.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -362,7 +363,7 @@ export const TOOL_DEFINITIONS = [
         },
         project: {
           anyOf: [{ type: 'string', minLength: 1 }, { const: false }],
-          description: 'The project the lesson belongs to; false for a general lesson with no project. Omit it to use the bound project.',
+          description: 'Full project ID from the `project` field returned by `briefing` (CLI: `memesh briefing --json`). Use the same ID in `project:<id>` tags. Pass false for a general lesson with no project. Omit it to use the bound project.',
         },
       },
       required: ['error', 'fix'],
@@ -385,7 +386,7 @@ export const TOOL_DEFINITIONS = [
       properties: {
         project: {
           type: 'string',
-          description: 'Project name. Omit to use the project this session is bound to (MEMESH_PROJECT_ROOT, or the client’s workspace root); with no binding the call is refused with workspace_unavailable.',
+          description: 'Full project ID from the `project` field returned by `briefing` (CLI: `memesh briefing --json`). Use the same ID in `project:<id>` tags. Omit to use the project this session is bound to (MEMESH_PROJECT_ROOT, or the client’s workspace root); with no binding the call is refused with workspace_unavailable.',
         },
         goal: { type: 'string', description: 'What this work is FOR — the outcome being aimed at' },
         next: { type: 'string', description: 'The next concrete step' },
@@ -404,7 +405,7 @@ export const TOOL_DEFINITIONS = [
       properties: {
         project: {
           type: 'string',
-          description: 'Project name. Omit to use the project this session is bound to (MEMESH_PROJECT_ROOT, or the client’s workspace root); with no binding the call is refused with workspace_unavailable.',
+          description: 'Full project ID from the `project` field returned by `briefing` (CLI: `memesh briefing --json`). Use the same ID in `project:<id>` tags. Omit to use the project this session is bound to (MEMESH_PROJECT_ROOT, or the client’s workspace root); with no binding the call is refused with workspace_unavailable.',
         },
         recipient: {
           type: 'string',
@@ -417,7 +418,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: 'user_patterns',
     description:
-      'Analyze user work patterns from existing memory. Returns: work schedule (peak hours/days), focus areas, workflow metrics (commits per session, total sessions and commits), knowledge strengths, and learning areas. Use it when the task needs context about how the user works, such as their schedule or focus areas; it is not part of loading a session.',
+      'Analyze user work patterns from existing memory. Returns: work schedule (peak hours/days), focus areas, workflow metrics (commits per session, total sessions and commits), recorded decision topics, and recorded lesson topics. Decision and lesson sections are shown when they have evidence. Use it when the task needs context about how the user works, such as their schedule or focus areas; it is not part of loading a session.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -848,14 +849,15 @@ async function handleToolInner(
       // entity name came back indistinguishable from an actual removal —
       // a caller checking `isError` alone (rather than parsing the JSON
       // body) could not tell it happened.
+      const findExactName = 'Use `recall` to find the memory, then retry with the exact `name` from the matching result.';
       if (result.archived === false) {
-        return fail(result.message ?? `Entity "${r.data.name}" not found`);
+        return fail(`${result.message ?? `Entity "${r.data.name}" not found`}. ${findExactName}`);
       }
       if (result.observation_removed === false) {
         return fail(
           result.entity_found
             ? `Entity "${r.data.name}" has no observation matching that text (${result.remaining_observations} observation(s) present).`
-            : `Entity "${r.data.name}" not found`,
+            : `Entity "${r.data.name}" not found. ${findExactName}`,
         );
       }
       return ok(result);
@@ -912,7 +914,11 @@ async function handleToolInner(
       const db = getDatabase();
       const cats = r.data.categories;
       const allCategories = !cats || cats.length === 0;
-      const data = computePatterns(db, cats);
+      const binding = requestContext.projectBinding;
+      const topicScope = binding && 'project' in binding
+        ? (binding.ids ?? [binding.project]).map(id => `project:${id}`)
+        : null;
+      const data = computePatterns(db, cats, topicScope);
       const lines: string[] = ['## User Patterns'];
 
       // --- Work Schedule ---
@@ -955,24 +961,14 @@ async function handleToolInner(
         lines.push(`Total sessions: ${data.workflow.totalSessions} | Total commits: ${data.workflow.totalCommits}`);
       }
 
-      // --- Strengths ---
-      if (allCategories || cats!.includes('strengths')) {
-        lines.push('', '### Strengths (types with 2+ memories, by average confidence)');
-        if (data.strengths.length > 0) {
-          lines.push('- ' + data.strengths.map(s => `${s.type} (avg confidence ${s.avgConfidence})`).join(', '));
-        } else {
-          lines.push('No strength data yet.');
-        }
-      }
-
-      // --- Learning Areas ---
-      if (allCategories || cats!.includes('learningAreas')) {
-        lines.push('', '### Learning Areas');
-        if (data.learningAreas.length > 0) {
-          lines.push('- ' + data.learningAreas.map(l => l.tag).join(', '));
-        } else {
-          lines.push('No learning area data yet.');
-        }
+      for (const [heading, topics] of [
+        ['Strengths (recorded decisions)', data.strengths],
+        ['Learning Areas (recorded lessons)', data.learningAreas],
+      ] as const) {
+        if (topics.length === 0) continue;
+        lines.push('', `### ${heading}`, buildReferenceContext(
+          topics.map(({ topic, count, memoryId }) => `- ${topic} (${count} ${count === 1 ? 'record' : 'records'}; example memory ID ${memoryId})`),
+        ));
       }
 
       return { content: [{ type: 'text', text: lines.join('\n') }] };

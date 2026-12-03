@@ -6,7 +6,7 @@ import { chmodSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFil
 import { MemeshDatabase } from './_generated/sqlite.js';
 import { isAbsolute, join, resolve, sep } from 'path';
 import { retryWhileLocked } from './_generated/schema.js';
-import { gitCommitDirectorySteps } from './_generated/capture-liveness.js';
+import { gitCommitDirectorySteps, gitCommitOperation } from './_generated/capture-liveness.js';
 import { AUTO_CAPTURE_TAG, HOOK_BUSY_TIMEOUT_MS, SKIP_REASONS, captureEntity, ensurePrivateDir, getMemeshDirFromDbPath, getProjectName, isAutoCaptureEnabled, openHookDb, hookErrorReason, hookCaughtReason, hookSourceHost, recordHookOutcome, recordHookRun, redactSecrets, truncateTitle } from './_shared.js';
 
 const HEAD_MARKER_DIR = 'post-commit-heads';
@@ -98,6 +98,24 @@ function resolveHeadState(cwd, location) {
   return { head, previous, short, branch, failures: validStoredFailures(parsed), ...location };
 }
 
+const COMMIT_REFLOG_ACTION = /^commit(?: \([^)]*\))?: /;
+const MERGE_REFLOG_ACTION = /^merge .+: Merge made by /;
+
+function reflogMatchesCommitCreation(cwd, head, operation) {
+  if (!operation) return false;
+  try {
+    const [hash, action] = gitText(cwd, ['reflog', '-1', '--format=%H%x00%gs', 'HEAD']).split('\0');
+    if (hash !== head || !action) return false;
+    switch (operation) {
+      case 'commit': return COMMIT_REFLOG_ACTION.test(action);
+      case 'merge': return action.startsWith('commit (merge): ') || MERGE_REFLOG_ACTION.test(action);
+      case 'cherry-pick': return action.startsWith('commit (cherry-pick): ') || (action.startsWith('cherry-pick: ') && action !== 'cherry-pick: fast-forward');
+      case 'revert': return action.startsWith('commit (revert): ') || action.startsWith('revert: ');
+      default: return false;
+    }
+  } catch { return false; }
+}
+
 function acquireMarkerLock(markerPath) {
   // Keep one stable file: SQLite releases its OS lock on close or process death.
   // Never unlink/rename it; pathname-based stale recovery can steal a new owner.
@@ -153,16 +171,16 @@ function commitsFromState(cwd, state, db) {
   return {
     commits: pending.slice(0, MAX_COMMITS_PER_RUN).map(({ fullHash, hash }) => ({
       fullHash, hash,
-      branch: state.branch,
       batch: range.length > 1,
     })),
     pending: pending.length,
   };
 }
 
-function captureCommit(db, data, projectName, commit) {
+function captureCommit(db, data, projectName, commit, branch) {
   const entityName = `commit-${commit.hash}`;
-  const observations = [commit.message, `Branch: ${commit.branch}`];
+  const observations = [commit.message];
+  if (branch) observations.push(`Branch: ${branch}`);
   try {
     const stat = gitText(data.cwd, ['show', '--stat', '--format=', commit.hash]);
     if (stat) {
@@ -175,7 +193,7 @@ function captureCommit(db, data, projectName, commit) {
   }
 
   const whyMetadata = {};
-  if (typeof data.session_id === 'string' && data.session_id) whyMetadata.session_id = data.session_id;
+  if (branch && typeof data.session_id === 'string' && data.session_id) whyMetadata.session_id = data.session_id;
   try {
     const nameOnly = gitText(data.cwd, ['show', '--name-only', '--format=', commit.hash]);
     if (nameOnly) {
@@ -336,11 +354,13 @@ process.stdin.on('end', () => {
       try { state = resolveHeadState(data.cwd, location); } catch {}
     }
 
-    let branch;
+    const hostFailed = tr?.isError === true || tr?.interrupted === true;
+    const outputNamesHead = state && !hostFailed && commitMatch && state.head.startsWith(commitMatch[1]);
+    const createdHead = state && !hostFailed && state.previous !== state.head
+      && (outputNamesHead || reflogMatchesCommitCreation(data.cwd, state.head, gitCommitOperation(issuedCommand)));
     let commitHash;
     let commitMsg;
     if (state?.previous && state.previous !== state.head) {
-      branch = state.branch;
       commitHash = state.short;
     } else if (state && state.previous === state.head) {
       // When Git state is available it is stronger evidence than terminal
@@ -354,23 +374,9 @@ process.stdin.on('end', () => {
       try { process.stderr.write('[memesh post-commit] commit-like command ran, but repository HEAD could not be resolved\n'); } catch {}
       record('skipped', SKIP_REASONS.commitHeadUnresolvable);
       return exit0();
-    } else if (state.previous === null
-      && tr?.isError !== true && tr?.interrupted !== true
-      && commitMatch
-      && state.head.startsWith(commitMatch[1])) {
-      // Success flags are optional across hosts. Accept the commit line only
-      // after Git independently proves that exact hash is HEAD, and never
-      // when the host explicitly reports failure or interruption.
-      branch = state.branch;
-      commitHash = state.short;
-      commitMsg = gitText(data.cwd, ['show', '-s', '--format=%s', state.head]);
-    } else if (state.previous === null && tr && typeof tr === 'object' && tr.isError === false && tr.interrupted !== true) {
-      // A current Claude Code PostToolUse payload tells us the command
-      // completed successfully.  In that one case HEAD itself is the newly
-      // created commit, even when `-q` or redirection removed every output
-      // line.  Capture only HEAD: older repository history remains outside
-      // this event and is never backfilled.
-      branch = state.branch;
+    } else if (state.previous === null && (outputNamesHead || (tr?.isError === false && createdHead))) {
+      // With no previous observation, a quiet success needs a matching Git
+      // commit-creation action. A reset or fast-forward only establishes HEAD.
       commitHash = state.short;
       commitMsg = gitText(data.cwd, ['show', '-s', '--format=%s', state.head]);
     } else if (state.previous === null) {
@@ -417,7 +423,7 @@ process.stdin.on('end', () => {
     try {
       const resolved = state.previous
         ? commitsFromState(data.cwd, state, db)
-        : { commits: [{ fullHash: state.head, hash: commitHash, message: commitMsg, branch, batch: false }], pending: 1 };
+        : { commits: [{ fullHash: state.head, hash: commitHash, message: commitMsg, batch: false }], pending: 1 };
       const commits = resolved.commits;
       let remaining = resolved.pending;
       const captured = [];
@@ -430,7 +436,10 @@ process.stdin.on('end', () => {
           : pendingCommit;
         let result;
         try {
-          result = captureCommit(db, data, projectName, commit);
+          // A reachability range can include commits made on another branch
+          // or before the current session. Git does not retain their branch.
+          const branch = commit.fullHash === state.head && createdHead ? state.branch : null;
+          result = captureCommit(db, data, projectName, commit, branch);
           if (!result.written) throw new Error('captureEntity did not land the write');
         } catch (err) {
           record('error', hookErrorReason(err));
@@ -461,14 +470,13 @@ process.stdin.on('end', () => {
       if (remaining > 0) record('skipped', SKIP_REASONS.commitsLeftForNextRun, undefined, remaining);
       if (captured.length === 0 && archivedCount > 0) {
         record('skipped', SKIP_REASONS.captureTargetArchived, `commit-${commitHash}`);
-        return exit0();
+      } else if (captured.length > 0) {
+        recordHookRun(db, 'post-commit');
+        const reason = captured.length > 1 || archivedCount > 0
+          ? `captured ${captured.length} commits as a batch` + (archivedCount ? `; ${archivedCount} archived commits left unchanged` : '')
+          : undefined;
+        record('wrote', reason, captured.at(-1));
       }
-      if (captured.length === 0) return exit0();
-      recordHookRun(db, 'post-commit');
-      const reason = captured.length > 1 || archivedCount > 0
-        ? `captured ${captured.length} commits as a batch` + (archivedCount ? `; ${archivedCount} archived commits left unchanged` : '')
-        : undefined;
-      record('wrote', reason, captured.at(-1));
     } finally {
       db.close();
     }

@@ -277,8 +277,8 @@ async function runCandidateAutoUpdate({ candidateTarball, candidateVersion, env,
     assert.equal(forcedPins.length, 1);
     assert.ok(forcedPins[0].status !== null && forcedPins[0].status !== 0, 'forced npm ci did not fail with an exit status');
     assert.equal(deps.readInstalledVersion(), fromVersion, 'failed pinned install did not restore the baseline');
-    assert.equal(run(process.execPath, [path.join(baseline.packageRoot, 'dist/transports/cli/cli.js'), '--version'], { cwd: baseline.packageRoot, env }).trim(), fromVersion);
-    runMcp(path.join(baseline.packageRoot, 'dist/mcp/server.js'), baseline.packageRoot, env, 'verify', ['remember', 'recall']);
+    assert.equal(run(process.execPath, [path.join(baseline.packageRoot, 'dist/transports/cli/cli.js'), '--version'], { cwd: rowRoot, env }).trim(), fromVersion);
+    runMcp(path.join(baseline.packageRoot, 'dist/mcp/server.js'), baseline.packageRoot, rowRoot, env, 'verify', ['remember', 'recall']);
     assert.deepEqual(readFileSnapshot(configPath), permittedConfig);
     fixtureEnv.MEMESH_UPGRADE_FORCE_FAILURE = '0';
     const success = await attempt(deps);
@@ -301,19 +301,22 @@ async function runCandidateAutoUpdate({ candidateTarball, candidateVersion, env,
  * release never claimed to have. The seed needs `remember`; the readback needs
  * the tools this candidate ships.
  */
-function runMcp(serverPath, packageRoot, env, mode, requiredTools) {
+function runMcp(serverPath, packageRoot, serverCwd, env, mode, requiredTools) {
   const source = `
     import assert from 'node:assert/strict';
     import { Client } from '@modelcontextprotocol/sdk/client/index.js';
     import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
     const serverPath = ${JSON.stringify(serverPath)};
+    const serverCwd = ${JSON.stringify(serverCwd)};
     const mode = ${JSON.stringify(mode)};
     const requiredTools = ${JSON.stringify(requiredTools)};
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [serverPath],
-      env: process.env,
+      // Only the foreground update transaction may replace this test installation.
+      env: { ...process.env, MEMESH_AUTO_UPDATE: 'off' },
+      cwd: serverCwd,
     });
     const client = new Client({ name: 'memesh-packed-upgrade', version: '1.0.0' });
     try {
@@ -350,6 +353,9 @@ function runMcp(serverPath, packageRoot, env, mode, requiredTools) {
     }
   `;
   run(process.execPath, ['--input-type=module', '-e', source], {
+    // The inline MCP client resolves its SDK from the installed package, but
+    // the server itself must look like an ordinary host process, not one
+    // launched from the package it may later update.
     cwd: packageRoot,
     env,
   });
@@ -382,13 +388,13 @@ async function proveUpgradePath({ fromVersion, candidateVersion, candidateTarbal
   assert.ok(fs.existsSync(oldMcp), `public v${fromVersion} tarball did not install the memesh-mcp binary`);
   const oldCliEntry = installedEntry(installed.packageRoot, 'dist/transports/cli/cli.js');
   const oldMcpEntry = installedEntry(installed.packageRoot, 'dist/mcp/server.js');
-  assert.equal(run(process.execPath, [oldCliEntry, '--version'], { cwd: installed.packageRoot, env }).trim(), fromVersion);
+  assert.equal(run(process.execPath, [oldCliEntry, '--version'], { cwd: rowRoot, env }).trim(), fromVersion);
   let noBashEnv;
   if (process.platform === 'win32' && fromVersion === publishedLatest) {
     const directNpm = spawnSync('npm', ['--version'], { env, encoding: 'utf8', timeout: processTimeoutMs });
     console.log(`Windows direct npm launch: ${directNpm.error?.code ?? `exit ${directNpm.status}`}`);
     const baseline = spawnSync(process.execPath, [oldCliEntry, 'update'], {
-      cwd: installed.packageRoot, env, encoding: 'utf8', timeout: processTimeoutMs,
+      cwd: rowRoot, env, encoding: 'utf8', timeout: processTimeoutMs,
     });
     assert.ifError(baseline.error);
     const diagnostic = (baseline.stderr || baseline.stdout).trim();
@@ -398,7 +404,7 @@ async function proveUpgradePath({ fromVersion, candidateVersion, candidateTarbal
     console.log(`published Windows update observation: version=${fromVersion} exit=${baseline.status} ${diagnostic}`);
     noBashEnv = windowsWithoutBash(env, rowRoot);
   }
-  runMcp(oldMcpEntry, installed.packageRoot, env, 'seed', ['remember', 'recall']);
+  runMcp(oldMcpEntry, installed.packageRoot, rowRoot, env, 'seed', ['remember', 'recall']);
   const retiredConfigMarker = crypto.randomBytes(32).toString('hex');
   const configPath = path.join(memeshDir, 'config.json');
   fs.writeFileSync(configPath, JSON.stringify({
@@ -429,7 +435,7 @@ async function proveUpgradePath({ fromVersion, candidateVersion, candidateTarbal
   assert.ok(fs.existsSync(candidateMcp), 'candidate npm-global MCP binary is missing');
   const candidateCliEntry = installedEntry(installed.packageRoot, 'dist/transports/cli/cli.js');
   const candidateMcpEntry = installedEntry(installed.packageRoot, 'dist/mcp/server.js');
-  assert.equal(run(process.execPath, [candidateCliEntry, '--version'], { cwd: installed.packageRoot, env }).trim(), candidateVersion);
+  assert.equal(run(process.execPath, [candidateCliEntry, '--version'], { cwd: rowRoot, env }).trim(), candidateVersion);
   if (noBashEnv) {
     const claudeHome = path.join(home, '.claude');
     fs.mkdirSync(path.join(claudeHome, 'plugins', 'cache', 'pcircle-memesh', 'memesh', candidateVersion), { recursive: true });
@@ -447,9 +453,9 @@ async function proveUpgradePath({ fromVersion, candidateVersion, candidateTarbal
     }
     console.log(`Windows plugin repair without usable Bash: exit=${repair.status}`);
   }
-  assert.match(run(process.execPath, [candidateCliEntry, '--help'], { cwd: installed.packageRoot, env }), /remember/,
+  assert.match(run(process.execPath, [candidateCliEntry, '--help'], { cwd: rowRoot, env }), /remember/,
     'candidate CLI help is not readable');
-  const doctorOutput = run(process.execPath, [candidateCliEntry, 'doctor', '--json'], { cwd: installed.packageRoot, env });
+  const doctorOutput = run(process.execPath, [candidateCliEntry, 'doctor', '--json'], { cwd: rowRoot, env });
   assert.equal(
     doctorOutput.includes(retiredConfigMarker),
     false,
@@ -512,12 +518,12 @@ async function proveUpgradePath({ fromVersion, candidateVersion, candidateTarbal
       `candidate package is missing ${requiredFile}`);
   }
   const recalledByCli = JSON.parse(run(process.execPath, [candidateCliEntry, 'recall', 'packed-upgrade-existing-memory', '--json'], {
-    cwd: installed.packageRoot,
+    cwd: rowRoot,
     env,
   }));
   assert.match(JSON.stringify(recalledByCli), /packed-upgrade-existing-memory/,
     `candidate CLI could not read the v${fromVersion} memory`);
-  runMcp(candidateMcpEntry, installed.packageRoot, env, 'verify', ['remember', 'recall', 'briefing', 'task_state']);
+  runMcp(candidateMcpEntry, installed.packageRoot, rowRoot, env, 'verify', ['remember', 'recall', 'briefing', 'task_state']);
   console.log(`upgrade: from=${fromVersion} version=${installed.packageJson.version} package=${installed.packageRoot} data=${memeshDir}`);
 
   // The corrupt real tarball must also be refused without replacing the now
@@ -530,7 +536,7 @@ async function proveUpgradePath({ fromVersion, candidateVersion, candidateTarbal
   assert.equal(installed.packageJson.version, candidateVersion,
     `failed upgrade changed the existing v${candidateVersion} package`);
   const afterFailure = JSON.parse(run(process.execPath, [candidateCliEntry, 'recall', 'packed-upgrade-existing-memory', '--json'], {
-    cwd: installed.packageRoot,
+    cwd: rowRoot,
     env,
   }));
   assert.match(JSON.stringify(afterFailure), /packed-upgrade-existing-memory/,
@@ -623,6 +629,6 @@ function removeThrowawayRoot(dir) {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   } catch (err) {
     if (err?.code !== 'ENOTEMPTY' && err?.code !== 'EBUSY' && err?.code !== 'EPERM') throw err;
-    console.log(`cleanup: left ${dir} behind (${err.code}) — a detached update-check child was still writing`);
+    console.log(`cleanup: left ${dir} behind (${err.code} during ${err.syscall} at ${err.path})`);
   }
 }

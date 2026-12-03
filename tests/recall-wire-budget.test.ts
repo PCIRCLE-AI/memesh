@@ -24,9 +24,11 @@ const CONFLICT_MEMORIES = 20;
 
 type RecallEnvelope = {
   entities: Array<{
-    id: number; name: string; observations: string[]; relations?: unknown[];
+    id: number; name: string; observations: string[]; relations?: unknown[]; reference?: string;
     truncated?: { relations?: { shown: number; total: number } };
   }>;
+  results?: Array<{ id: number; status: string; reference?: string }>;
+  retrieval: { mode: string; match_strategy?: string };
   conflicts?: string[];
   conflicts_omitted?: { shown: number; total: number };
   truncated?: true;
@@ -122,7 +124,7 @@ describe('built recall response budgets (#631/#632)', () => {
     }
   });
 
-  it('MCP stdio caps conflicts and preserves normal recalls unchanged', async () => {
+  it('MCP stdio caps conflicts and returns bounded recall references', async () => {
     const runtime = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'memesh-recall-wire-mcp-')));
     runtimes.push(runtime);
     fs.writeFileSync(path.join(runtime, 'config.json'), JSON.stringify({ updateCheck: false }));
@@ -153,14 +155,35 @@ describe('built recall response budgets (#631/#632)', () => {
     };
     try {
       await client.connect(transport, { timeout: 30000 });
+      const { tools } = await client.listTools();
+      for (const name of ['remember', 'recall', 'learn', 'task_state', 'briefing']) {
+        expect(tools.find((tool) => tool.name === name)?.inputSchema.properties?.project).toMatchObject({
+          description: expect.stringMatching(/^Full project ID from the .*briefing.*project:<id>/),
+        });
+      }
+      for (const args of [{ name: 'missing-wire-memory' }, { name: 'missing-wire-memory', observation: 'absent' }]) {
+        const miss = await client.callTool({ name: 'forget', arguments: args });
+        expect(miss.isError).toBe(true);
+        expect((miss.content as Array<{ text?: string }>)[0]?.text).toMatch(/recall.*exact.*name/);
+      }
       const ordinary = await recall({ query: 'ordinary-wire-memory', project: 'wire' });
       expect(ordinary.entities).toEqual(expect.arrayContaining([
         expect.objectContaining({ name: 'ordinary-wire-memory', observations: ['ordinary body'] }),
       ]));
       expect(ordinary.truncated).toBeUndefined();
       expect(ordinary.conflicts_omitted).toBeUndefined();
+      expect(ordinary.entities[0].reference).toBe(`[mem:${ordinary.entities[0].id}]`);
+      expect(ordinary.results).toBeUndefined();
+      expect(ordinary.retrieval).toMatchObject({ mode: 'fts', match_strategy: 'any_term' });
+      const recent = await recall({ project: 'wire', limit: 5 });
+      expect(recent.entities.length).toBeGreaterThan(0);
+      expect(recent.retrieval).toMatchObject({ match_strategy: 'recent' });
+      for (const entity of recent.entities) expect(entity.reference).toBe(`[mem:${entity.id}]`);
 
       const capped = await recall({ ids, project: 'wire' });
+      expect(capped.retrieval).toEqual({ mode: 'ids', degraded: false, truncated: false });
+      expect(capped.results?.[0]).toEqual({ id: ids[0], status: 'found', reference: `[mem-fetched:${ids[0]}]` });
+      expect(capped.entities[0].reference).toBeUndefined();
       expect(capped.entities[0]).toMatchObject({ id: ids[0], name: names[0], observations: ['conflict body 0'] });
       // Candidate bodies are deliberately short.  The wire cap must remove
       // bulky relation/conflict metadata, not discard one of these requested
@@ -184,8 +207,10 @@ describe('built recall response budgets (#631/#632)', () => {
       expect(cli.status, cli.stderr).toBe(0);
       expect(stdoutBytes(cli.stdout)).toBeLessThanOrEqual(RECALL_RESPONSE_MAX_BYTES);
       const cliResult = JSON.parse(cli.stdout) as RecallEnvelope;
+      expect(cliResult.retrieval).toMatchObject({ mode: 'fts', match_strategy: 'any_term' });
       expect(cliResult.entities.map(entity => entity.observations[0]).sort())
         .toEqual(Array.from({ length: CONFLICT_MEMORIES }, (_, i) => `conflict body ${i}`).sort());
+      for (const entity of cliResult.entities) expect(entity.reference).toBe(`[mem:${entity.id}]`);
       expect(cliResult.conflicts_omitted).toEqual({ shown: expect.any(Number), total: (CONFLICT_MEMORIES * (CONFLICT_MEMORIES - 1)) / 2 });
       expect(cliResult.conflicts ?? []).toHaveLength(cliResult.conflicts_omitted!.shown);
       expect(cliResult.truncated).toBe(true);

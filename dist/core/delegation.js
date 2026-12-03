@@ -95,7 +95,9 @@ export function recordDelegation(input) {
         const stored = storedProvenance(existing.metadata);
         const storedVerdict = DELEGATION_VERDICTS.includes(stored.verdict)
             ? stored.verdict : 'unreviewed';
-        return { stored: false, name, verdict: storedVerdict, trust: trustFor(storedVerdict), summary };
+        const tools = stored.allowed_tools;
+        const allowedTools = Array.isArray(tools) && tools.every(tool => typeof tool === 'string') ? tools : null;
+        return { stored: false, name, verdict: storedVerdict, trust: trustFor(storedVerdict), summary: { ...summary, allowedTools } };
     }
     const granted = input.grantedTools?.map((t) => clean(t, 64)).slice(0, 50);
     const allowedTools = granted ?? summary.allowedTools;
@@ -132,6 +134,7 @@ export function recordDelegation(input) {
             source,
             trust,
             verdict,
+            reviewed_at: verdict === 'unreviewed' ? undefined : at,
             ...(verdict !== 'unreviewed' ? { verified_at: at } : {}),
             prompt_sha256: input.promptSha256,
             envelope_sha256: envelopeSha256,
@@ -146,7 +149,7 @@ export function recordDelegation(input) {
         },
         sourceHost: 'cli',
     });
-    return { stored: true, name, verdict, trust, summary };
+    return { stored: true, name, verdict, trust, summary: { ...summary, allowedTools } };
 }
 export function setDelegationVerdict(input) {
     const row = getDatabase()
@@ -165,7 +168,7 @@ export function setDelegationVerdict(input) {
         type: DELEGATION_TYPE,
         observations: [verdictLine(input.verdict, at, input.note)],
         trustOverride: input.verdict === 'accepted' ? 'trusted' : 'untrusted',
-        provenanceOverride: { ...provenance, trust, verdict: input.verdict, verified_at: at },
+        provenanceOverride: { ...provenance, trust, verdict: input.verdict, reviewed_at: at, verified_at: at },
         sourceHost: 'cli',
     });
     return {

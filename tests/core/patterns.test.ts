@@ -116,20 +116,21 @@ describe('computePatterns: numbers that match their names', () => {
     const result = computePatterns(getDatabase());
     for (const type of ['weekly-summary', 'session-summary', 'session-identity']) {
       expect(result.focusAreas.map((f) => f.type)).not.toContain(type);
-      expect(result.strengths.map((f) => f.type)).not.toContain(type);
     }
     expect(result.focusAreas.map((f) => f.type)).toContain('decision');
+    expect(result.strengths).toEqual([]);
   });
 
-  it('keeps the labels memory writes on its own out of the learning areas', () => {
+  it('uses the explicit lesson error or title as evidence and ignores all tags', () => {
     learn({ error: 'async handler dropped an error', fix: 'await the promise', root_cause: 'missing await', severity: 'minor', project: 'proj' });
-    remember({ name: 'l2', type: 'lesson_learned', observations: ['Error: x'], tags: ['async', 'memory', 'project:proj', 'source:explicit', 'severity:minor', 'error-pattern:other'] });
-    const tags = computePatterns(getDatabase(), ['learningAreas']).learningAreas.map((l) => l.tag);
-    expect(tags).toContain('async');
-    for (const label of ['project:proj', 'source:explicit', 'severity:minor', 'error-pattern:other']) {
-      expect(tags).not.toContain(label);
-    }
-    expect(tags.some((t) => /^(project|source|severity|error-pattern):/.test(t))).toBe(false);
+    const titled = remember({
+      name: 'l2', type: 'lesson_learned', title: 'Closing idle connections', observations: ['Error: x'],
+      tags: ['async', 'memory', 'project:proj', 'source:explicit', 'severity:minor', 'error-pattern:other'],
+    });
+    expect(computePatterns(getDatabase(), ['learningAreas']).learningAreas).toEqual([
+      { topic: 'Closing idle connections', count: 1, memoryId: titled.entityId },
+      { topic: 'async handler dropped an error', count: 1, memoryId: expect.any(Number) },
+    ]);
   });
 
   it('leaves archived memories out of the work schedule', () => {
@@ -156,26 +157,17 @@ describe('computePatterns: numbers that match their names', () => {
     expect(result.workSchedule.hourDistribution.reduce((n, h) => n + h.count, 0)).toBe(2);
   });
 
-  it('keeps topic tags that merely start like a system label, and drops the labels themselves', () => {
-    remember({
-      name: 'l-tags', type: 'lesson_learned', observations: ['Error: x'],
-      tags: ['automation', 'autoscaling', 'sessions', 'auto', 'auto_saved', 'auto-captured', 'session_end', 'session:abc', 'scope:project', 'date:2026-11-01'],
-    });
-    const tags = computePatterns(getDatabase(), ['learningAreas']).learningAreas.map((l) => l.tag).sort();
-    expect(tags).toEqual(['automation', 'autoscaling', 'sessions']);
-  });
-
-  it('drops the topics of a lesson the person forgot', () => {
-    remember({ name: 'l-keep', type: 'lesson_learned', observations: ['Error: x'], tags: ['caching'] });
-    remember({ name: 'l-gone', type: 'lesson_learned', observations: ['Error: y'], tags: ['retries'] });
+  it('omits tag-only, archived and untrusted lessons from learning areas', () => {
+    remember({ name: 'l-tags', type: 'lesson_learned', observations: ['unstructured'], tags: ['automation'] });
+    const kept = remember({ name: 'l-keep', type: 'lesson_learned', title: 'Bound cache staleness', observations: ['x'] });
+    remember({ name: 'l-gone', type: 'lesson_learned', title: 'Limit retries', observations: ['y'] });
     forget({ name: 'l-gone' });
-    expect(computePatterns(getDatabase(), ['learningAreas']).learningAreas.map((l) => l.tag)).toEqual(['caching']);
-  });
-
-  it('shows no learning areas to someone who only records lessons with learn', () => {
-    // learn writes project:, source:, severity: and error-pattern: labels and no topic of its own.
-    learn({ error: 'async handler dropped an error', fix: 'await the promise', root_cause: 'missing await', severity: 'minor', project: 'proj' });
-    expect(computePatterns(getDatabase(), ['learningAreas']).learningAreas).toEqual([]);
+    remember({ name: 'l-untrusted', type: 'lesson_learned', title: 'Imported cache advice', observations: ['x'] });
+    getDatabase().prepare('UPDATE entities SET metadata = ? WHERE name = ?')
+      .run('{"trust":"untrusted"}', 'l-untrusted');
+    expect(computePatterns(getDatabase(), ['learningAreas']).learningAreas).toEqual([
+      { topic: 'Bound cache staleness', count: 1, memoryId: kept.entityId },
+    ]);
   });
 
   describe('records that lifecycle compression archived are still the work that was done', () => {
@@ -309,7 +301,7 @@ describe('computePatterns: each rule holds on its own', () => {
     remember({ name: 'w2', type: 'workflow_checkpoint', observations: ['x'] });
     const r = computePatterns(getDatabase());
     expect(r.focusAreas.map((f) => f.type)).not.toContain('workflow_checkpoint');
-    expect(r.strengths.map((f) => f.type)).not.toContain('workflow_checkpoint');
+    expect(r.strengths).toEqual([]);
   });
 
   it('focus areas leave out a forgotten memory', () => {
@@ -319,25 +311,24 @@ describe('computePatterns: each rule holds on its own', () => {
     expect(computePatterns(getDatabase(), ['focusAreas']).focusAreas).toEqual([{ type: 'decision', count: 1 }]);
   });
 
-  it('strengths leave out a forgotten memory', () => {
-    remember({ name: 'd1', type: 'decision', why: 'a placeholder choice; revisit if the test changes', observations: ['x'] });
-    remember({ name: 'd2', type: 'decision', why: 'a placeholder choice; revisit if the test changes', observations: ['x'] });
-    forget({ name: 'd2' });
-    expect(computePatterns(getDatabase(), ['strengths']).strengths).toEqual([]);
-  });
-
-  it('a type with a single memory is not a strength', () => {
-    remember({ name: 'k1', type: 'concept', observations: ['x'] });
-    expect(computePatterns(getDatabase(), ['strengths']).strengths).toEqual([]);
-    remember({ name: 'k2', type: 'concept', observations: ['x'] });
-    expect(computePatterns(getDatabase(), ['strengths']).strengths.map((s) => s.type)).toEqual(['concept']);
+  it('lists recorded decision topics with evidence counts and omits forgotten records', () => {
+    const title = 'Bundle asset checksums';
+    const why = 'the tradeoff is fast verification; revisit if the bundle changes';
+    remember({ name: 'd1', type: 'decision', title, why, observations: ['x'] });
+    const live = remember({ name: 'd2', type: 'decision', title, why, observations: ['x'] });
+    remember({ name: 'd3', type: 'decision', title, why, observations: ['x'] });
+    remember({ name: 'k1', type: 'concept', title, observations: ['x'] });
+    forget({ name: 'd3' });
+    expect(computePatterns(getDatabase(), ['strengths']).strengths).toEqual([
+      { topic: title, count: 2, memoryId: live.entityId },
+    ]);
   });
 
   it('each list is cut off at its limit', () => {
     for (let i = 0; i < 11; i++) {
       remember({ name: `t${i}-a`, type: `type${i}`, observations: ['x'] });
-      remember({ name: `t${i}-b`, type: `type${i}`, observations: ['x'] });
-      remember({ name: `l${i}`, type: 'lesson_learned', observations: ['Error: x'], tags: [`topic${i}`] });
+      remember({ name: `t${i}-b`, type: 'decision', title: `Decision topic ${i}`, observations: ['x'] });
+      remember({ name: `l${i}`, type: 'lesson_learned', observations: [`Error: Lesson topic ${i}`] });
     }
     const r = computePatterns(getDatabase());
     expect(r.focusAreas.length).toBe(10);
@@ -346,11 +337,11 @@ describe('computePatterns: each rule holds on its own', () => {
   });
 
   it('mistake, bug_fix and lesson records feed the learning areas, other types do not', () => {
-    remember({ name: 'm', type: 'mistake', observations: ['x'], tags: ['from-mistake'] });
-    remember({ name: 'b', type: 'bug_fix', observations: ['x'], tags: ['from-bug-fix'] });
-    remember({ name: 'l', type: 'lesson', observations: ['x'], tags: ['from-lesson'] });
-    remember({ name: 'd', type: 'concept', observations: ['x'], tags: ['from-concept'] });
-    expect(computePatterns(getDatabase(), ['learningAreas']).learningAreas.map((l) => l.tag).sort()).toEqual(['from-bug-fix', 'from-lesson', 'from-mistake']);
+    remember({ name: 'm', type: 'mistake', title: 'Missing queue acknowledgement', observations: ['x'] });
+    remember({ name: 'b', type: 'bug_fix', title: 'Broken cache expiry', observations: ['x'] });
+    remember({ name: 'l', type: 'lesson', title: 'Dropped rename event', observations: ['x'] });
+    remember({ name: 'd', type: 'concept', title: 'Example concept', observations: ['x'] });
+    expect(computePatterns(getDatabase(), ['learningAreas']).learningAreas.map((l) => l.topic).sort()).toEqual(['Broken cache expiry', 'Dropped rename event', 'Missing queue acknowledgement']);
   });
 
   it('hour and weekday are in local time', async () => {
@@ -384,8 +375,8 @@ describe('computePatterns: each rule holds on its own', () => {
   });
 
   it('each category is returned when asked for alone, and an empty list means all', () => {
-    remember({ name: 'd1', type: 'decision', why: 'a placeholder choice; revisit if the test changes', observations: ['x'] });
-    remember({ name: 'd2', type: 'decision', why: 'a placeholder choice; revisit if the test changes', observations: ['x'] });
+    remember({ name: 'd1', type: 'decision', title: 'Decision subject', why: 'a placeholder choice; revisit if the test changes', observations: ['x'] });
+    remember({ name: 'd2', type: 'decision', title: 'Decision subject', why: 'a placeholder choice; revisit if the test changes', observations: ['x'] });
     expect(computePatterns(getDatabase(), ['focusAreas']).focusAreas.length).toBe(1);
     expect(computePatterns(getDatabase(), ['strengths']).strengths.length).toBe(1);
     expect(computePatterns(getDatabase(), ['strengths']).focusAreas).toEqual([]);
@@ -393,14 +384,6 @@ describe('computePatterns: each rule holds on its own', () => {
     expect(all.focusAreas.length).toBe(1);
     expect(all.strengths.length).toBe(1);
     expect(all.workSchedule.hourDistribution.length).toBeGreaterThan(0);
-  });
-
-  it('every exact system tag is dropped', () => {
-    remember({
-      name: 'l-sys', type: 'lesson_learned', observations: ['Error: x'],
-      tags: ['topic', 'auto', 'auto-tracked', 'session-summary', 'session-insight', 'session_keypoint', 'workflow_checkpoint'],
-    });
-    expect(computePatterns(getDatabase(), ['learningAreas']).learningAreas.map((l) => l.tag)).toEqual(['topic']);
   });
 
   it('counts an archived commit only when its marker is an integer, and never throws on metadata it cannot read', () => {

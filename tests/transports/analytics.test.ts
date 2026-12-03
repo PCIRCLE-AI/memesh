@@ -275,6 +275,14 @@ describe('/v1/analytics ageMatrix', () => {
     expect(result.ageMatrix.find(e => e.type === 'lesson_learned')).toBeDefined();
   });
 
+  it('#543 excludes both stored spellings of a weekly summary from the knowledge age view', () => {
+    for (const type of ['weekly-summary', 'weekly_summary']) {
+      remember({ name: `rollup-${type}`, type, observations: ['An automatic summary'] });
+    }
+    remember({ name: 'curated', type: 'concept', observations: ['An actual concept'] });
+    expect(computeAnalytics(db).ageMatrix.map(row => row.type)).toEqual(['concept']);
+  });
+
   it('aggregates same type+bucket into a single entry (not duplicated rows)', () => {
     // Two entities, same type, both fresh → one ageMatrix entry with count=2.
     remember({ name: 'lesson-1', type: 'lesson_learned', observations: ['a'] });

@@ -206,6 +206,22 @@ describe('Feature: Post-Commit Hook', () => {
     expect(outcomes().at(-1)?.reason).toBe('recorded the repository HEAD baseline; no history was backfilled');
   });
 
+  it.each(['--abort', '-q --ff-only feature'])('#377 a first successful merge %s establishes a baseline without creating a memory', (args) => {
+    const root = commit('chore: existing main history');
+    const feature = commit('feat: existing feature history', 'feature');
+    git(['checkout', '-q', 'main']);
+    if (args === '--abort') git(['merge', '--no-ff', '--no-commit', '-q', 'feature']);
+    git(['merge', ...args.split(' ')]);
+    expect(git(['rev-parse', '--short', 'HEAD']).trim()).toBe(args === '--abort' ? root.hash : feature.hash);
+    runHook({
+      tool_name: 'Bash', cwd: repoDir, session_id: 'merge-session',
+      tool_input: { command: `git merge ${args}` },
+      tool_response: { stdout: '', stderr: '', interrupted: false, isError: false },
+    });
+    expect(fs.existsSync(dbPath)).toBe(false);
+    expect(outcomes().at(-1)?.reason).toBe(SKIP_REASONS.commitHeadBaseline);
+  });
+
   it('Scenario: the repository marker lock covers state selection and capture, not only the final rename', async () => {
     commit('chore: establish locked baseline');
     runHook({
@@ -438,11 +454,13 @@ describe('Feature: Post-Commit Hook', () => {
       tool_response: { stdout: '', stderr: '', isError: false },
     });
 
-    const first = commit('feat: first hidden commit');
+    const first = commit('feat: first hidden commit', 'feature');
     const second = commit('feat: second hidden commit');
+    git(['checkout', '-q', 'main']);
+    git(['merge', '-q', '--ff-only', 'feature']);
     runHook({
-      tool_name: 'Bash', cwd: repoDir,
-      tool_input: { command: 'git merge feature --no-edit >merge.log' },
+      tool_name: 'Bash', cwd: repoDir, session_id: 'merge-session',
+      tool_input: { command: 'git merge -q --ff-only feature' },
       tool_response: { stdout: '', stderr: '', isError: false },
     });
 
@@ -450,6 +468,12 @@ describe('Feature: Post-Commit Hook', () => {
     const names = (db.prepare("SELECT name FROM entities WHERE type = 'commit' ORDER BY id").all() as Row[])
       .map((row) => row.name);
     for (const hash of [first.hash, second.hash]) expect(names).toContain(`commit-${hash}`);
+    for (const hash of [first.hash, second.hash]) {
+      const row = db.prepare('SELECT id, metadata FROM entities WHERE name = ?').get(`commit-${hash}`) as Row;
+      expect(JSON.parse(row.metadata as string)).not.toHaveProperty('session_id');
+      const observed = db.prepare('SELECT content FROM observations WHERE entity_id = ?').all(row.id) as Row[];
+      expect(observed.some(({ content }) => content.startsWith('Branch:'))).toBe(false);
+    }
     const batchTags = (db.prepare("SELECT t.tag FROM tags t JOIN entities e ON e.id = t.entity_id WHERE e.type = 'commit' AND t.tag = 'origin:batch'").all() as Row[]);
     db.close();
     expect(batchTags).toHaveLength(2);
@@ -587,7 +611,7 @@ describe('Feature: Post-Commit Hook', () => {
     git(['checkout', '-q', 'main']);
     git(['merge', '--no-ff', '-q', '-m', 'merge: feature source', 'feature/merge-source']);
     const mergeHash = git(['rev-parse', '--short', 'HEAD']).trim();
-    runHook({ tool_name: 'Bash', cwd: repoDir, tool_input: { command: 'git merge --no-ff feature/merge-source' }, tool_output: '' });
+    runHook({ tool_name: 'Bash', cwd: repoDir, session_id: 'merge-author', tool_input: { command: 'git merge --no-ff feature/merge-source' }, tool_output: '' });
 
     git(['checkout', '-q', '-b', 'feature/pick-source']);
     fs.writeFileSync(path.join(repoDir, 'picked.txt'), 'pick\n');
@@ -606,11 +630,14 @@ describe('Feature: Post-Commit Hook', () => {
     runHook({ tool_name: 'Bash', cwd: repoDir, tool_input: { command: 'git revert --no-edit HEAD~1' }, tool_output: '' });
 
     const db = openDb();
-    const names = new Set((db.prepare("SELECT name FROM entities WHERE type = 'commit'").all() as Row[]).map((row) => row.name));
+    const rows = db.prepare("SELECT name, metadata FROM entities WHERE type = 'commit'").all() as Row[];
+    const metadata = new Map(rows.map(row => [row.name, JSON.parse(row.metadata as string)]));
     db.close();
     for (const hash of [featureHash, mergeHash, pickedHash, revertedTarget.hash, revertHash]) {
-      expect(names.has(`commit-${hash}`), `${hash} was not captured`).toBe(true);
+      expect(metadata.has(`commit-${hash}`), `${hash} was not captured`).toBe(true);
     }
+    expect(metadata.get(`commit-${featureHash}`)).not.toHaveProperty('session_id');
+    expect(metadata.get(`commit-${mergeHash}`)).toHaveProperty('session_id', 'merge-author');
   });
 
   it('Scenario: a failed commit-like command leaves an unchanged-HEAD outcome and no entity', () => {

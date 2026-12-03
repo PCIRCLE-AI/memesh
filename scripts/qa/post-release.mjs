@@ -104,7 +104,7 @@ export function evaluateRegistry(packument, version, distTag = 'latest') {
     // publish an already-published version and fail — the only safe move is
     // to stop and have the owner look, never to move the tag by hand.
     const fix = distTag === 'latest'
-      ? `While v${version} is still a prerelease: \`gh release edit v${version} --prerelease=false\`. Once it is a full release, re-run its publish-npm run instead: \`gh run list --workflow publish-npm.yml\`, then \`gh run rerun <id>\`, and read the promote job's log.`
+      ? `While v${version} is still a prerelease: \`gh release edit v${version} --prerelease=false\`. Once it is a full release, select the released event run for this tag that ran the promote job: \`gh run list --workflow publish-npm.yml\`, inspect its jobs with \`gh run view <id>\`, then \`gh run rerun <id>\`.`
       : `${packageName}@${version} is already published; re-running the publish run cannot move ${distTag} for an already-published version. Stop and report it to the owner — do not move the tag by hand.`;
     return {
       ok: false,

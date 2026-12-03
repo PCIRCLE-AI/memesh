@@ -11,7 +11,7 @@
 
 import { getDatabase } from '../db.js';
 import { filedUnder, projectOwnershipRefusal, projectTagsOf, resolveProjectMemoryName } from '../storage/memory-mutation.js';
-import { KnowledgeGraph } from '../knowledge-graph.js';
+import { KnowledgeGraph, type SearchResult } from '../knowledge-graph.js';
 import { foldForExactMatch } from '../storage/fts-index.js';
 import { withFullProjectTag } from './plain-project-tag.js';
 import { rankEntities } from './scoring.js';
@@ -573,10 +573,8 @@ function exactMatchesFirst(ranked: Entity[], query: string | undefined): Entity[
  * `recall()` and `recallEnhanced()` share this FTS-backed implementation so
  * ranking behavior cannot drift between the two public entry points.
  */
-function searchAndScore(args: RecallInput): {
-  entities: Entity[];
+function searchAndScore(args: RecallInput): SearchResult & {
   relevanceMap: Map<string, number>;
-  fallback: 'index_out_of_date' | null;
 } {
   const kg = new KnowledgeGraph(getDatabase());
   // cross_project=true means don't filter by project tag — pass no tag to search all projects
@@ -592,8 +590,9 @@ function searchAndScore(args: RecallInput): {
   const entities = summarizeReplacedHistory(searched.entities).map(shownEntity);
   return {
     entities,
-    relevanceMap: args.query ? buildRelevanceMap(entities) : new Map<string, number>(),
+    relevanceMap: searched.matchStrategy === 'recent' ? new Map<string, number>() : buildRelevanceMap(entities),
     fallback: searched.fallback,
+    matchStrategy: searched.matchStrategy,
   };
 }
 
@@ -616,6 +615,7 @@ export type RetrievalMeta =
   | {
     mode: 'fts';
     degraded: false;
+    match_strategy: SearchResult['matchStrategy'];
     /** The bounded result window filled; more matching entities may exist. */
     truncated: boolean;
   }
@@ -623,6 +623,7 @@ export type RetrievalMeta =
     mode: 'scan';
     degraded: true;
     reason: 'index_out_of_date';
+    match_strategy: SearchResult['matchStrategy'];
     /** The bounded result window filled; more matching entities may exist. */
     truncated: boolean;
   };
@@ -630,19 +631,20 @@ export type RetrievalMeta =
 export async function recallEnhanced(
   args: RecallInput,
 ): Promise<{ entities: Entity[]; retrieval: RetrievalMeta }> {
-  const { entities, relevanceMap, fallback } = searchAndScore(args);
-  if (args.query) {
+  const { entities, relevanceMap, fallback, matchStrategy } = searchAndScore(args);
+  if (matchStrategy !== 'recent') {
     for (const entity of entities) {
       entity.match = { source: 'keyword', relevance: relevanceMap.get(entity.name) ?? 0 };
     }
   }
   const limit = args.limit ?? 20;
   const ranked = exactMatchesFirst(rankEntities(entities, relevanceMap), args.query).slice(0, limit);
+  const facts = { match_strategy: matchStrategy, truncated: ranked.length === limit };
   return {
     entities: ranked,
     retrieval: fallback
-      ? { mode: 'scan', degraded: true, reason: fallback, truncated: ranked.length === limit }
-      : { mode: 'fts', degraded: false, truncated: ranked.length === limit },
+      ? { mode: 'scan', degraded: true, reason: fallback, ...facts }
+      : { mode: 'fts', degraded: false, ...facts },
   };
 }
 

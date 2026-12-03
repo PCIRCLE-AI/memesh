@@ -14,7 +14,7 @@ import type { MemeshDatabase } from '../storage/sqlite.js';
 import { logPath, readStatus, restartBindAddresses, writeStatus, type BridgeStatus } from './bridge-state.js';
 import { holdControlSocket } from './control-socket.js';
 import {
-  MEMBERSHIP_MAX_BYTES, MEMBERSHIP_ACK_MAX_BYTES, MEMBERSHIP_DEADLINE_MS,
+  MEMBERSHIP_MAX_BYTES, MEMBERSHIP_ACK_MAX_BYTES, MEMBERSHIP_DEADLINE_MS, leaveWithConfirmation, MembershipReplyMissed,
   parseMembershipFrame, parseMembershipAck, membershipConfig, removeMember, clearMembership, receiveMembershipRoster,
   type MembershipAction, type MembershipResult, type MembershipFrame, type MembershipAck,
 } from './membership.js';
@@ -451,6 +451,9 @@ export async function serve(dataDir: string, dbPath: string): Promise<number> {
         messageStoreCompletedMs: store && Math.round(store.finished - started),
         messageStoreElapsedMs: store && Math.round(store.finished - store.started),
       });
+      if (frame.op === 'leave-self' && finishedMs !== undefined && readMs === undefined) {
+        throw new MembershipReplyMissed(error);
+      }
       throw error;
     } finally { expired = true; connection?.close(0n, toBytes('membership_done')); }
   };
@@ -495,8 +498,7 @@ export async function serve(dataDir: string, dbPath: string): Promise<number> {
           removed: changed.removed, already_removed: changed.alreadyRemoved, unsynchronized } };
       }
       if (isOwner) throw new Error('Owner departure is not supported; no membership was changed.');
-      const ack = await requestMembership(ownerId, { version: 1, op: 'leave-self', network_id: expected.network_id }, expected);
-      if (ack.member || ack.roster_version < verifyRoster(signedRosterOf(expected), ownerId, expected.network_id).version) throw new Error('Owner has not confirmed departure');
+      const ack = await leaveWithConfirmation(expected, op => requestMembership(ownerId, { version: 1, op, network_id: expected.network_id }, expected));
       if (stopping || !control.stillOurs()) throw new Error('Bridge changed before departure confirmation');
       clearMembership(db, expected, ack.roster_version); revokeConnections();
       return { result: { action: 'leave', network_id: expected.network_id, roster_version: ack.roster_version,

@@ -7,6 +7,40 @@ export const MEMBERSHIP_ACK_MAX_BYTES = 512;
 export const MEMBERSHIP_DEADLINE_MS = 5_000;
 const NETWORK = /^[0-9a-f]{32}$/;
 const MACHINE = /^[0-9a-f]{64}$/;
+function confirmsLeave(ack, expected) {
+    return !ack.member && ack.roster_version >= verifyRoster(signedRosterOf(expected), expected.owner_id, expected.network_id).version;
+}
+export class MembershipReplyMissed extends Error {
+    original;
+    constructor(original) {
+        super(original instanceof Error ? original.message : String(original));
+        this.original = original;
+    }
+}
+export async function leaveWithConfirmation(expected, request) {
+    let original;
+    let ack;
+    try {
+        ack = await request('leave-self');
+    }
+    catch (error) {
+        if (!(error instanceof MembershipReplyMissed))
+            throw error;
+        original = error.original;
+        try {
+            ack = await request('self-status');
+        }
+        catch {
+            throw original;
+        }
+    }
+    if (!confirmsLeave(ack, expected)) {
+        if (original !== undefined)
+            throw original;
+        throw new Error('Owner has not confirmed departure');
+    }
+    return ack;
+}
 function keys(value, expected) {
     return Object.keys(value).sort().join(',') === expected.sort().join(',');
 }

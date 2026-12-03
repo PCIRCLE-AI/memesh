@@ -84,7 +84,7 @@ use the conversation MCP/CLI interface above.
 |---|---|
 | `work_package` | Prepare one bounded untrusted digest (calendar-selected) or transcript package from the newest Claude Code session under the client's single matching MCP workspace root; submit one strictly validated result for pending human review or defer without durable change. Submission retains bounded redacted source turns for comparison; agents cannot apply or reject, and hashes identify freshness and workspace scope rather than authentication. |
 | `remember` | Store knowledge as an entity with observations, tags, and relations; or pass only `note` (free text) and the title, observations and name are derived; `replace: true` rewrites a named memory, keeping the old version as history; `why` records a decision’s reason and what would make it stop holding; it is optional |
-| `recall` | Search by words, list recent memories, or retrieve up to 20 exact `ids`. ID results report found, archived, unavailable or omitted; retry omitted IDs individually; an item still omitted on its own cannot fit the response limit. Word search uses any-word matching for one or two words and all-word matching with fallback for longer queries |
+| `recall` | Search by words, list recent memories, or retrieve up to 20 exact `ids`. ID results report found, archived, unavailable or omitted; retry omitted IDs individually; an item still omitted on its own cannot fit the response limit. The keyword index matches any term. Read the actual rule in `retrieval.match_strategy` |
 | `forget` | Archive an entity (soft-delete), or remove one observation via the `observation` parameter |
 | `export` | Export memories as portable JSON for sharing or backup |
 | `import` | Import a JSON export; `merge_strategy` (required): skip / append / overwrite |
@@ -156,7 +156,7 @@ Saving is on by default: store decisions, preferences, lessons and context witho
   when you pass them, the title when you pass `title` or `note`); what was
   there moves to `metadata.replaced_history` with the time it was replaced,
   so the wrong line stops showing up in recall but is not lost (recall shows
-  only `replaced_history_count`; `export` has the versions).
+  only `metadata.replaced_history_count`; `export` has the versions).
 - **Replacing a decision**: `remember` the new one, with its own `why`, and a
   relation of type `supersedes` pointing at the old — the old entity is archived (recoverable),
   not left active to contradict the new one.

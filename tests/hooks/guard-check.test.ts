@@ -16,6 +16,7 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import { pathToFileURL } from 'node:url';
 
 describe('Feature: lesson guards at the PreToolUse hooks', () => {
   let tmpHome: string;
@@ -48,9 +49,9 @@ describe('Feature: lesson guards at the PreToolUse hooks', () => {
     });
   }
 
-  function runHook(script: string, input: object): { stdout: string; stderr: string } {
+  function runHook(script: string, input: object, nodeArgs: string[] = []): { stdout: string; stderr: string } {
     const hookPath = path.resolve(`scripts/hooks/${script}`);
-    const result = spawnSync('node', [hookPath], {
+    const result = spawnSync('node', [...nodeArgs, hookPath], {
       input: JSON.stringify({ cwd: tmpHome, ...input }),
       env: { ...process.env, MEMESH_DB_PATH: dbPath },
       encoding: 'utf8',
@@ -59,6 +60,16 @@ describe('Feature: lesson guards at the PreToolUse hooks', () => {
     if (result.error) throw result.error;
     expect(result.status, `hook exited ${result.status}\nstderr:\n${result.stderr}`).toBe(0);
     return { stdout: result.stdout.trim(), stderr: result.stderr.trim() };
+  }
+
+  function preloadSqlite(script: string): string[] {
+    const sqlite = pathToFileURL(path.resolve('scripts/hooks/_generated/sqlite.js')).href;
+    const loader = path.join(tmpHome, 'sqlite-fixture.mjs');
+    fs.writeFileSync(loader, 'import { MemeshDatabase } from ' + JSON.stringify(sqlite)
+      + '; const prototype = MemeshDatabase.prototype;\n' + script);
+    // Node's --import treats a Windows drive path as an URL scheme. Use the
+    // file URL on every platform so the fault fixture reaches the real hook.
+    return ['--import', pathToFileURL(loader).href];
   }
 
   const bashGuard = {
@@ -112,6 +123,40 @@ describe('Feature: lesson guards at the PreToolUse hooks', () => {
     const meta = JSON.parse(db.prepare('SELECT metadata FROM entities WHERE id = ?').get(lessonId).metadata);
     expect(meta.guard.fires).toBe(1);
     expect(typeof meta.guard.last_fired_at).toBe('string');
+  });
+
+  it.each([
+    ['pre-edit-recall.js', 'table probe'],
+    ['pre-edit-recall.js', 'entity PRAGMA'],
+    ['pre-edit-recall.js', 'tags'],
+    ['pre-edit-recall.js', 'close'],
+    ['guard-check.js', 'close'],
+  ] as const)('%s delivers a matched guard when %s fails', (script, fault) => {
+    const edit = script === 'pre-edit-recall.js';
+    const lessonId = seedGuardedLesson({
+      ...bashGuard, tool: edit ? 'Edit' : 'Bash', pattern: 'fixture-input', message: 'fixture guard warning',
+    });
+    let nodeArgs: string[] = [];
+    if (fault === 'tags') {
+      db.exec('ALTER TABLE tags RENAME TO tags_gone');
+    } else {
+      const marker = fault === 'table probe' ? 'FROM sqlite_master' : 'PRAGMA table_info(entities)';
+      const patch = fault === 'close'
+        ? 'const close = prototype.close; let first = true; prototype.close = function () { close.call(this); if (first) { first = false; throw Error("fixture close"); } };'
+        : `const prepare = prototype.prepare; prototype.prepare = function (sql) { if (sql.includes(${JSON.stringify(marker)})) throw Error(${JSON.stringify(`fixture ${fault}`)}); return prepare.call(this, sql); };`;
+      nodeArgs = preloadSqlite(patch);
+    }
+    const payload = edit
+      ? { session_id: 'fault-session', tool_name: 'Edit', tool_input: { file_path: 'sample.txt', new_string: 'fixture-input' } }
+      : { tool_name: 'Bash', tool_input: { command: 'fixture-input' } };
+    const { stdout, stderr } = runHook(script, payload, nodeArgs);
+    expect(JSON.parse(stdout).hookSpecificOutput.additionalContext).toContain('fixture guard warning');
+    expect(stderr).toContain(fault === 'tags' ? 'no such table: tags' : `fixture ${fault}`);
+    const outcomes = fs.readFileSync(path.join(tmpHome, 'hook-outcomes.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(outcomes.filter(outcome => outcome.outcome === 'error')).toHaveLength(1);
+    expect(fs.existsSync(path.join(tmpHome, 'pre-edit-recall'))).toBe(false);
+    const metadata = JSON.parse(db.prepare('SELECT metadata FROM entities WHERE id = ?').get(lessonId).metadata);
+    expect(metadata.guard.fires).toBe(1);
   });
 
   it('skips an unsafe stored guard and still delivers the next valid Bash warning', () => {
@@ -310,10 +355,49 @@ describe('Feature: lesson guards at the PreToolUse hooks', () => {
       tool_input: { command: 'git checkout -- src/app.ts' },
     }));
     expectWarningDeliveredUnderHeldLock(run);
-    // guard-check counts first and prints after; the warning is not lost
-    // because the counter's wait is short.
     const lines = fs.readFileSync(path.join(tmpHome, 'hook-outcomes.jsonl'), 'utf8').trim().split('\n');
     expect(JSON.parse(lines[lines.length - 1]).outcome).toBe('notified');
+  }, 20000);
+
+  it.each([
+    ['pre-edit-recall.js', 'Edit', { file_path: 'sample.txt', new_string: 'fixture-input' }],
+    ['guard-check.js', 'Bash', { command: 'fixture-input' }],
+  ] as const)('%s attempts only the short-budget counter write when a guard fires under contention', async (script, tool, toolInput) => {
+    const { GUARD_COUNTER_WAIT_MS } = await import('../../scripts/hooks/_shared.js');
+    seedGuardedLesson({ ...bashGuard, tool, pattern: 'fixture-input', message: 'fixture guard warning' });
+    const trace = path.join(tmpHome, 'write-budgets.jsonl');
+    const nodeArgs = preloadSqlite(`
+      import { appendFileSync } from 'node:fs';
+      const writeSql = /^\\s*(?:UPDATE|INSERT|DELETE|REPLACE|BEGIN\\s+IMMEDIATE)\\b/i;
+      const prepare = prototype.prepare;
+      const exec = prototype.exec;
+      function traceWrite(db) {
+        const { timeout } = prepare.call(db, 'PRAGMA busy_timeout').get();
+        appendFileSync(${JSON.stringify(trace)}, JSON.stringify(timeout) + '\\n');
+      }
+      prototype.exec = function (sql) {
+        if (writeSql.test(sql)) traceWrite(this);
+        return exec.call(this, sql);
+      };
+      prototype.prepare = function (sql) {
+        const statement = prepare.call(this, sql);
+        if (writeSql.test(sql)) {
+          const run = statement.run;
+          statement.run = (...args) => { traceWrite(this); return run.apply(statement, args); };
+        }
+        return statement;
+      };
+    `);
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const { stdout, stderr } = runHook(script, { tool_name: tool, tool_input: toolInput }, nodeArgs);
+      expect(JSON.parse(stdout).hookSpecificOutput.additionalContext).toContain('fixture guard warning');
+      expect(stderr).toContain('[memesh guard-fires] not counted');
+      expect(fs.readFileSync(trace, 'utf8').trim().split('\n').map(Number)).toEqual([GUARD_COUNTER_WAIT_MS]);
+    } finally {
+      db.exec('ROLLBACK');
+    }
   }, 20000);
 
   // What the removed timing bound stood for, on the settings instead of the
@@ -360,20 +444,23 @@ describe('Feature: lesson guards at the PreToolUse hooks', () => {
   // event loop drain it instead of exiting on the spot.
   // (On Windows Node makes a piped stdout synchronous, so the case cannot
   // arise, and there is no `bash` to build the slow reader with.)
-  it.skipIf(process.platform === 'win32')('a warning larger than the pipe buffer arrives whole even when the reader is slow and the write lock is held', () => {
+  it.skipIf(process.platform === 'win32').each([
+    ['pre-edit-recall.js', 'Edit', { file_path: '/repo/src/config.ts', new_string: 'fixture-input' }],
+    ['guard-check.js', 'Bash', { command: 'fixture-input' }],
+  ] as const)('%s sends a complete large warning through a slow pipe under a held write lock', (script, tool, toolInput) => {
     for (let i = 0; i < 400; i++) {
       seedGuardedLesson({
         ...bashGuard,
-        tool: 'Edit',
-        pattern: 'hunter2',
+        tool,
+        pattern: 'fixture-input',
         message: `guard ${i}: ${'never hardcode a credential in source. '.repeat(15)}`,
       }, `bulk-guard-${i}`);
     }
     const payload = path.join(tmpHome, 'payload.json');
     fs.writeFileSync(payload, JSON.stringify({
       cwd: tmpHome,
-      tool_name: 'Edit',
-      tool_input: { file_path: '/repo/src/config.ts', new_string: 'const password = "hunter2"' },
+      tool_name: tool,
+      tool_input: toolInput,
     }));
 
     // A real OS pipe whose reader does nothing for 3.5 s, so the output sits
@@ -383,7 +470,7 @@ describe('Feature: lesson guards at the PreToolUse hooks', () => {
     let result;
     try {
       result = spawnSync('bash', ['-c', 'set -o pipefail; node "$HOOK" < "$PAYLOAD" | (sleep 3.5; cat)'], {
-        env: { ...process.env, MEMESH_DB_PATH: dbPath, HOOK: path.resolve('scripts/hooks/pre-edit-recall.js'), PAYLOAD: payload },
+        env: { ...process.env, MEMESH_DB_PATH: dbPath, HOOK: path.resolve('scripts/hooks', script), PAYLOAD: payload },
         encoding: 'utf8',
         timeout: 12000,
         maxBuffer: 16 * 1024 * 1024,

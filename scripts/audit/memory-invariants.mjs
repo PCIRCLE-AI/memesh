@@ -352,8 +352,7 @@ const INVARIANTS = [
     refs: '#519',
     says: 'every memory a hook captured, and every task state, still carries a project tag',
     // WHO wrote it, not what it is called: every hook writer that stamps
-    // AUTO_CAPTURE_TAG (post-commit, session-summary, pre-compact, the Stop
-    // handoff, and core's extractor) adds `project:<name>` in the same tags
+    // AUTO_CAPTURE_TAG adds `project:<name>` in the same tags
     // array, and task-state-store always tags its project. So one of these
     // with no project tag was not written that way; something took the tag
     // away. #519: `kg rename-project --from X --to X --apply` removed

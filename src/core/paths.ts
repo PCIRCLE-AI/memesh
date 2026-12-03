@@ -116,7 +116,6 @@ export function normalizeAgentRouterSocketPath(socketPath: string): string {
  * different fallback chains:
  *   - hooks: `basename(data.cwd || process.cwd())`
  *   - core/operations: `basename(process.cwd())`
- *   - core/extractor: `basename(context.cwd)` (no fallback)
  *
  * This unified version takes an optional explicit cwd (e.g. from a hook
  * payload) and falls through to `process.cwd()`. Empty / missing inputs

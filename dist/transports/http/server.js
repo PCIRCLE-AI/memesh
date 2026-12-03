@@ -32,6 +32,7 @@ import { RETIRED_ROUTES } from './retired-routes.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { isMainModule } from '../../core/is-main-module.js';
 const packageJsonPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../package.json');
 const packageRoot = path.dirname(packageJsonPath);
 const packageVersion = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8')).version ?? '0.0.0';
@@ -632,11 +633,12 @@ app.get('/v1/briefing-index', (req, res) => {
 });
 app.get('/v1/stats', (_req, res) => handleGet(res, () => computeStats(getDatabase())));
 app.get('/v1/analytics', (_req, res) => handleGet(res, () => computeAnalytics(getDatabase())));
+const PmAnalyticsQuerySchema = z.object({ window: z.coerce.number().int().min(1).max(365).default(30) });
 app.get('/v1/analytics/pm', (req, res) => {
-    const raw = req.query.window;
-    const window = typeof raw === 'string' ? parseInt(raw, 10) : NaN;
-    const windowDays = Number.isFinite(window) && window > 0 ? window : 30;
-    handleGet(res, () => computePmAnalytics(getDatabase(), windowDays));
+    const query = parseQuery(PmAnalyticsQuerySchema, req, res);
+    if (!query)
+        return;
+    handleGet(res, () => computePmAnalytics(getDatabase(), query.window));
 });
 app.post('/v1/demo/seed', (_req, res) => handleGet(res, async () => {
     const { seedDemo } = await import('../../core/demo.js');
@@ -672,9 +674,7 @@ app.get('/v1/dream/proposals', (req, res) => {
     handleGet(res, async () => {
         const { listProposals } = await import('../../core/dreamer.js');
         const db = getDatabase();
-        return query.status === 'all'
-            ? [...listProposals(db, 'pending'), ...listProposals(db, 'applied'), ...listProposals(db, 'rejected')]
-            : listProposals(db, query.status);
+        return listProposals(db, query.status);
     });
 });
 app.get('/v1/dream/proposals/:id', (req, res) => {
@@ -878,10 +878,7 @@ export function startServer(host = HOST, port = PORT, opts) {
 export function __setRemoteTokenForTest(value) {
     remoteToken = value;
 }
-const isMain = process.env.MEMESH_CLI_SERVE !== '1'
-    && process.argv[1]
-    && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/'));
-if (isMain || process.argv[1]?.endsWith('memesh-http')) {
+if (process.env.MEMESH_CLI_SERVE !== '1' && isMainModule(import.meta.url)) {
     let server;
     try {
         server = startServer();

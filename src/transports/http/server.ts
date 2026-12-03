@@ -60,6 +60,7 @@ import { RETIRED_ROUTES } from './retired-routes.js';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { isMainModule } from '../../core/is-main-module.js';
 
 const packageJsonPath = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -1096,11 +1097,11 @@ app.get('/v1/briefing-index', (req, res) => {
 });
 app.get('/v1/stats', (_req, res) => handleGet(res, () => computeStats(getDatabase())));
 app.get('/v1/analytics', (_req, res) => handleGet(res, () => computeAnalytics(getDatabase())));
+const PmAnalyticsQuerySchema = z.object({ window: z.coerce.number().int().min(1).max(365).default(30) });
 app.get('/v1/analytics/pm', (req, res) => {
-  const raw = req.query.window;
-  const window = typeof raw === 'string' ? parseInt(raw, 10) : NaN;
-  const windowDays = Number.isFinite(window) && window > 0 ? window : 30;
-  handleGet(res, () => computePmAnalytics(getDatabase(), windowDays));
+  const query = parseQuery(PmAnalyticsQuerySchema, req, res);
+  if (!query) return;
+  handleGet(res, () => computePmAnalytics(getDatabase(), query.window));
 });
 // --- Demo seeder ---
 //
@@ -1165,11 +1166,7 @@ app.get('/v1/dream/proposals', (req, res) => {
   handleGet(res, async () => {
     const { listProposals } = await import('../../core/dreamer.js');
     const db = getDatabase();
-    // listProposals takes a single status; for 'all' we run the
-    // pending+applied+rejected union.
-    return query.status === 'all'
-      ? [...listProposals(db, 'pending'), ...listProposals(db, 'applied'), ...listProposals(db, 'rejected')]
-      : listProposals(db, query.status);
+    return listProposals(db, query.status);
   });
 });
 
@@ -1508,11 +1505,9 @@ export function __setRemoteTokenForTest(value: Buffer | null): void {
   remoteToken = value;
 }
 
-// If run directly (not imported)
-const isMain = process.env.MEMESH_CLI_SERVE !== '1'
-  && process.argv[1]
-  && import.meta.url.endsWith(process.argv[1].replace(/\\/g, '/'));
-if (isMain || process.argv[1]?.endsWith('memesh-http')) {
+// If run directly (not imported). `MEMESH_CLI_SERVE` owns the server when the
+// CLI has already selected the listen options.
+if (process.env.MEMESH_CLI_SERVE !== '1' && isMainModule(import.meta.url)) {
   let server: ReturnType<typeof startServer>;
   try {
     server = startServer();

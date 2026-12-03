@@ -21,7 +21,7 @@ describe('CLI first-use update notice (#308: any entry point)', () => {
       const fs = require('node:fs');
       const originalSpawn = cp.spawn;
       cp.spawn = (...args) => {
-        fs.writeFileSync(process.env.REFRESH_TRACE, JSON.stringify(args.slice(0, 2)));
+        fs.writeFileSync(process.env.REFRESH_TRACE, JSON.stringify([args[0], args[1], { cwd: args[2]?.cwd }]));
         return originalSpawn(...args);
       };
       const npm = ${JSON.stringify(npm)};
@@ -54,9 +54,12 @@ describe('CLI first-use update notice (#308: any entry point)', () => {
       expect(cache.checkSucceeded).toBe(true);
       // A registry refresh must not migrate or lock the caller's graph.
       expect(fs.existsSync(path.join(dir, 'memesh.db'))).toBe(false);
-      const [command, args] = JSON.parse(fs.readFileSync(trace, 'utf8')) as [string, string[]];
+      const [command, args, options] = JSON.parse(fs.readFileSync(trace, 'utf8')) as [string, string[], { cwd?: string }];
       expect(command).toBe(process.execPath);
       expect(args.slice(-2)).toEqual([pathToFileURL(path.join(repoRoot, 'dist/core/version-check.js')).href, CURRENT_VERSION]);
+      // The detached refresh must not keep either the package or this data
+      // directory open while the caller/test replaces or removes it.
+      expect(options.cwd).toBe(path.parse(process.execPath).root);
       fs.unlinkSync(trace);
       const second = spawnSync(process.execPath, [CLI, 'recall', 'anything', '--json'], { env, encoding: 'utf8', timeout: 10000 });
       expect(second.status, second.stderr).toBe(0);

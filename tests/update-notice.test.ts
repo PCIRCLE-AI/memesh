@@ -41,6 +41,15 @@ describe('resolveUpdateNotice — one resolver, five answers', () => {
       .toBe('UP_TO_DATE');
   });
 
+  it('#543 shows an upgrade notice from rc.9 to rc.10', () => {
+    const currentVersion = '4.9.0-rc.9';
+    const latestVersion = '4.9.0-rc.10';
+    expect(resolveUpdateNotice({
+      dir: tmp(), currentVersion, now: NOW,
+      cache: { currentVersion, latestVersion, lastSuccessfulCheckAt: iso(-HOUR), checkSucceeded: true },
+    })).toEqual({ kind: 'UPGRADE_AVAILABLE', currentVersion, latestVersion });
+  });
+
   it('CHECK_FAILED — a failed or absent check is never reported as up to date', () => {
     const base = { dir: tmp(), currentVersion: '4.9.4', now: NOW };
     expect(resolveUpdateNotice({ ...base, cache: null })).toEqual({ kind: 'CHECK_FAILED', currentVersion: '4.9.4', reason: 'no update check has completed yet', attempted: false });

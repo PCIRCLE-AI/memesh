@@ -46,7 +46,7 @@ it('reports asynchronous Channel failure without exposing error contents or clai
 });
 
 it('does not start a Channel when another module imports the entry', async () => {
-  process.argv = [process.execPath, '/nonexistent-other-entry.js'];
+  process.argv = [process.execPath, fileURLToPath(import.meta.url)];
   await import('../../src/host-runtime/claude.js');
   expect(start).not.toHaveBeenCalled();
 });
