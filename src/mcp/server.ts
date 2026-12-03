@@ -66,6 +66,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
   // Gemini CLI sends null for an optional field it leaves empty, and an empty
   // tag selects nothing.
   const needsProjectBinding = ((name === 'task_state' || name === 'briefing') && record?.project == null)
+    || (name === 'user_patterns' && (!Array.isArray(record?.categories) || record.categories.length === 0
+      || record.categories.some(category => category === 'strengths' || category === 'learningAreas')))
     // A write or recall that names its project (an id or false) needs no binding.
     || (name === 'learn' && record?.project == null)
     // Optional for forget: resolve a local namesake when bound, while the

@@ -13,6 +13,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ListRootsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { getProjectName } from '../../src/core/paths.js';
+import { openDatabase, closeDatabase } from '../../src/db.js';
+import { ingestNoteDirectory } from '../../src/core/note-ingest.js';
 import { projectLabel } from '../../src/core/work-topology.js';
 import { removeTempDir } from '../helpers/temp-dir.js';
 
@@ -109,7 +111,23 @@ it('learn and a default recall follow the bound project, survive a restart, and 
   // A lesson is shared by every project: other projects' sessions see it too.
   const notLesson = (n: string) => !n.startsWith('lesson-');
   const hasLessonOfA = (list: string[]) => list.some(n => n.startsWith(`lesson-${getProjectName(a)}-`));
+  const privateTopic = 'Synthetic violet rehearsal';
+  const checkTopic = async (host: Awaited<ReturnType<typeof session>>, visible: boolean) => {
+    const recall = await host.tool('recall', { query: 'violet' });
+    const topics = await host.tool('user_patterns', { categories: ['strengths'] });
+    expect(recall.isError || topics.isError).toBe(false);
+    expect(recall.text.includes(privateTopic)).toBe(visible);
+    expect(topics.text.includes(privateTopic)).toBe(visible);
+  };
   try {
+    const notes = fs.mkdtempSync(path.join(runtime, 'notes-'));
+    fs.writeFileSync(path.join(notes, 'decision.md'), [
+      '---', 'name: violet-note', 'description: ' + privateTopic, 'metadata:', '  type: decision',
+      '---', 'Why: Rehearse this decision within the project.',
+    ].join('\n'));
+    openDatabase(path.join(runtime, 'memory.db'));
+    try { ingestNoteDirectory({ dir: notes, trusted: true, project: getProjectName(a) }); }
+    finally { closeDatabase(); }
     const seed = await session(runtime, { MEMESH_PROJECT_ROOT: a }, null);
     try {
       for (const [name, extra] of [
@@ -127,6 +145,7 @@ it('learn and a default recall follow the bound project, survive a restart, and 
     // A new server process bound to A reads what the previous one wrote.
     const inA = await session(runtime, {}, [a]);
     try {
+      await checkTopic(inA, true);
       const hits = names((await inA.tool('recall', { query: 'zebra' })).text);
       expect(hits.filter(n => !n.startsWith('lesson-'))).toEqual(['zebra-a', 'zebra-global']);
       expect(hits.some(n => n.startsWith(`lesson-${getProjectName(a)}-`))).toBe(true);
@@ -134,6 +153,7 @@ it('learn and a default recall follow the bound project, survive a restart, and 
 
     const inB = await session(runtime, { MEMESH_PROJECT_ROOT: b }, null);
     try {
+      await checkTopic(inB, false);
       const seenByB = names((await inB.tool('recall', { query: 'zebra' })).text);
       expect(seenByB.filter(notLesson)).toEqual(['zebra-b', 'zebra-global']);
       expect(hasLessonOfA(seenByB)).toBe(true);
@@ -149,6 +169,7 @@ it('learn and a default recall follow the bound project, survive a restart, and 
     const unbound = await session(runtime, {}, null);
     try {
       const all = () => unbound.tool('recall', { cross_project: true, include_archived: true, limit: 100 });
+      await checkTopic(unbound, false);
       const before = names((await all()).text);
       // Unbound, a default recall searches memories with no project and global ones, and says so.
       for (const blank of [{}, { tag: '' }]) {

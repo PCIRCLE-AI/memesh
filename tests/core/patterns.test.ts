@@ -1,38 +1,16 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { build } from 'esbuild';
 import { describe, it, expect } from 'vitest';
 import { getDatabase } from '../../src/db.js';
 import { forget, learn, remember } from '../../src/core/operations.js';
 import { computePatterns } from '../../src/core/patterns.js';
-import { ingestNoteDirectory } from '../../src/core/note-ingest.js';
-import { handleTool } from '../../src/transports/mcp/handlers.js';
 import { compressWeeklyNoise } from '../../src/core/lifecycle.js';
 import { useTestDatabase } from '../helpers/db-fixture.js';
 
 const fixture = useTestDatabase('memesh-patterns-');
 
 describe('computePatterns', () => {
-  it('exposes a project folder decision only to the workspace that can recall it', async () => {
-    const notes = path.join(fixture.tmpDir, 'notes');
-    mkdirSync(notes);
-    const title = 'Synthetic violet rehearsal';
-    writeFileSync(path.join(notes, 'decision.md'), [
-      '---', 'name: violet-note', 'description: ' + title, 'metadata:', '  type: decision',
-      '---', 'Why: Rehearse this decision within the project.',
-    ].join('\n'));
-    ingestNoteDirectory({ dir: notes, trusted: true, project: 'project-a' });
-    for (const [project, visible] of [['project-a', true], ['project-b', false], [null, false]] as const) {
-      const ctx = project ? { projectBinding: { project } } : {};
-      const recalled = await handleTool('recall', { query: 'violet' }, undefined, undefined, ctx);
-      const patterns = await handleTool('user_patterns', { categories: ['strengths'] }, undefined, undefined, ctx);
-      expect(recalled.isError || patterns.isError).toBeFalsy();
-      expect(JSON.stringify(recalled.content).includes(title)).toBe(visible);
-      expect(JSON.stringify(patterns.content).includes(title)).toBe(visible);
-    }
-  });
-
   it('returns all pattern categories for empty database', () => {
     const db = getDatabase();
     const result = computePatterns(db);

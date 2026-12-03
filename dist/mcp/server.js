@@ -42175,7 +42175,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
   const { name, arguments: args } = request.params;
   const record2 = args && typeof args === "object" ? args : void 0;
   const ref = record2?.ref && typeof record2.ref === "object" ? record2.ref : void 0;
-  const needsProjectBinding = (name === "task_state" || name === "briefing") && record2?.project == null || name === "learn" && record2?.project == null || name === "forget" || name === "remember" && record2?.project == null || name === "recall" && record2?.project == null && (record2?.tag == null || record2.tag === "") && record2?.cross_project !== true;
+  const needsProjectBinding = (name === "task_state" || name === "briefing") && record2?.project == null || name === "user_patterns" && (!Array.isArray(record2?.categories) || record2.categories.length === 0 || record2.categories.some((category) => category === "strengths" || category === "learningAreas")) || name === "learn" && record2?.project == null || name === "forget" || name === "remember" && record2?.project == null || name === "recall" && record2?.project == null && (record2?.tag == null || record2.tag === "") && record2?.cross_project !== true;
   const namesProject = typeof record2?.project === "string" && ["recall", "remember", "learn", "task_state", "briefing"].includes(name);
   const wantsBinding = needsProjectBinding || namesProject;
   const needsWorkspaceRoots = wantsBinding || name === "work_package" && (record2?.kind === "transcript" || ref?.kind === "transcript");
