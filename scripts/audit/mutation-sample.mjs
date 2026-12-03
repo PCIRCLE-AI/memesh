@@ -66,7 +66,8 @@ const OPERATOR_SETS = {
   // Blank-out operators (C2): make the code produce NOTHING and see if any
   // test notices. `.slice(0, 0)` is valid on any array, so these compile.
   blank: [
-    { name: 'guard->reject-all', find: ' && ', to: ' && false && ' },
+    // A literal false makes TypeScript discard narrowing in the rest of the guard.
+    { name: 'guard->reject-all', find: ' && ', to: ' && Boolean(0) && ' },
     { name: 'map->empty', find: '.map(', to: '.slice(0, 0).map(' },
     { name: 'filter->empty', find: '.filter(', to: '.slice(0, 0).filter(' },
     { name: 'true->false', find: 'return true;', to: 'return false;' },
