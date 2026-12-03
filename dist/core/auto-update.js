@@ -1241,6 +1241,16 @@ function installGlobal(deps, tarball) {
     const installedDir = path.join(rootDir, ...PACKAGE_NAME.split('/'));
     const had = fs.existsSync(installedDir);
     const rollbackDir = path.join(path.dirname(installedDir), `memesh.rollback-${process.pid}`);
+    const installedManifestVersion = () => {
+        try {
+            const version = JSON.parse(fs.readFileSync(path.join(installedDir, 'package.json'), 'utf8')).version;
+            return typeof version === 'string' && version !== '' ? { version, detail: null } : { version: null, detail: 'package.json has no version' };
+        }
+        catch (error) {
+            return { version: null, detail: error instanceof Error ? error.message : String(error) };
+        }
+    };
+    const previous = had ? installedManifestVersion() : null;
     if (had) {
         try {
             fs.rmSync(rollbackDir, { recursive: true, force: true });
@@ -1280,13 +1290,22 @@ function installGlobal(deps, tarball) {
             }
             return { ok: false, reason: AUTO_UPDATE_REASONS.installNotUndone, detail: `rollback: ${failure}; ${npmFailure}` };
         }
+        if (previous) {
+            const restored = installedManifestVersion();
+            if (previous.detail || restored.detail || previous.version !== restored.version) {
+                const cause = restored.detail ?? previous.detail ?? `expected ${previous.version}, found ${restored.version}`;
+                return { ok: false, reason: AUTO_UPDATE_REASONS.installNotUndone, detail: `rollback: ${cause}; ${npmFailure}` };
+            }
+        }
         if (moved) {
             try {
                 fs.rmSync(incomplete, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
             }
             catch { }
         }
-        return { ok: false, reason, detail: had ? `the previous version was put back; ${npmFailure}` : npmFailure };
+        if (!had)
+            return { ok: false, reason: AUTO_UPDATE_REASONS.installFailed, detail: `no previous installation to restore; ${npmFailure}` };
+        return { ok: false, reason, detail: `the previous version was put back; ${npmFailure}` };
     };
     const install = execNpm(deps.exec, ['install', '-g', '--ignore-scripts', tarball]);
     if (install.status !== 0)

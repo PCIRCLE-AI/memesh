@@ -314,7 +314,8 @@ function runMcp(serverPath, packageRoot, serverCwd, env, mode, requiredTools) {
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [serverPath],
-      env: process.env,
+      // Only the foreground update transaction may replace this test installation.
+      env: { ...process.env, MEMESH_AUTO_UPDATE: 'off' },
       cwd: serverCwd,
     });
     const client = new Client({ name: 'memesh-packed-upgrade', version: '1.0.0' });
