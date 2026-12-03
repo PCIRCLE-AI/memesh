@@ -101,6 +101,8 @@ function fresh() {
   }
   execFileSync('git', ['config', 'user.name', 'MeMesh mutation audit'], { cwd: COPY });
   execFileSync('git', ['config', 'user.email', 'mutation-audit@invalid'], { cwd: COPY });
+  // The repository ignores dependency directories. This clone uses a symlink.
+  fs.appendFileSync(path.join(COPY, '.git', 'info', 'exclude'), '\n/node_modules\n');
   fs.symlinkSync(path.join(REPO, 'node_modules'), path.join(COPY, 'node_modules'));
 }
 
