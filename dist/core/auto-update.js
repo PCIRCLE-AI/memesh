@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'child_process';
-import { createHash, X509Certificate } from 'crypto';
+import { createHash, randomUUID, X509Certificate } from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -1239,14 +1239,6 @@ function installGlobal(deps, tarball) {
     if (rootDir === '')
         return { ok: false, reason: AUTO_UPDATE_REASONS.globalDirUnknown, detail: root.stderr };
     const installedDir = path.join(rootDir, ...PACKAGE_NAME.split('/'));
-    try {
-        for (const name of fs.readdirSync(path.dirname(installedDir))) {
-            const m = /^memesh\.rollback-(\d+)$/.exec(name);
-            if (m && !pidAlive(Number(m[1])))
-                fs.rmSync(path.join(path.dirname(installedDir), name), { recursive: true, force: true });
-        }
-    }
-    catch { }
     const had = fs.existsSync(installedDir);
     const rollbackDir = path.join(path.dirname(installedDir), `memesh.rollback-${process.pid}`);
     if (had) {
@@ -1262,22 +1254,39 @@ function installGlobal(deps, tarball) {
             return { ok: false, reason: AUTO_UPDATE_REASONS.rollbackUnavailable, detail: err instanceof Error ? err.message : String(err) };
         }
     }
-    const putBack = () => {
-        if (!had)
-            return true;
-        try {
-            fs.rmSync(installedDir, { recursive: true, force: true });
-            fs.renameSync(rollbackDir, installedDir);
-            return true;
-        }
-        catch {
-            return false;
-        }
-    };
     const failed = (reason, detail) => {
-        if (putBack())
-            return { ok: false, reason, detail: `the previous version was put back; npm said: ${detail.trim()}` };
-        return { ok: false, reason: AUTO_UPDATE_REASONS.installNotUndone, detail: `a copy of the previous version is at ${rollbackDir}; npm said: ${detail.trim()}` };
+        const npmFailure = `npm said: ${detail.trim()}`;
+        const incomplete = path.join(path.dirname(installedDir), `memesh.incomplete-${process.pid}-${randomUUID()}`);
+        let moved = false;
+        try {
+            if (had && !fs.lstatSync(rollbackDir).isDirectory())
+                throw new Error(`invalid rollback directory: ${rollbackDir}`);
+            if (fs.existsSync(installedDir)) {
+                fs.renameSync(installedDir, incomplete);
+                moved = true;
+            }
+            if (had)
+                fs.renameSync(rollbackDir, installedDir);
+        }
+        catch (error) {
+            let failure = error instanceof Error ? error.message : String(error);
+            if (moved) {
+                try {
+                    fs.renameSync(incomplete, installedDir);
+                }
+                catch (undo) {
+                    failure += `; restoring the displaced directory: ${undo instanceof Error ? undo.message : String(undo)}`;
+                }
+            }
+            return { ok: false, reason: AUTO_UPDATE_REASONS.installNotUndone, detail: `rollback: ${failure}; ${npmFailure}` };
+        }
+        if (moved) {
+            try {
+                fs.rmSync(incomplete, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+            }
+            catch { }
+        }
+        return { ok: false, reason, detail: had ? `the previous version was put back; ${npmFailure}` : npmFailure };
     };
     const install = execNpm(deps.exec, ['install', '-g', '--ignore-scripts', tarball]);
     if (install.status !== 0)
@@ -1297,6 +1306,14 @@ function installGlobal(deps, tarball) {
         }
         catch { }
     }
+    try {
+        for (const name of fs.readdirSync(path.dirname(installedDir))) {
+            const m = /^memesh\.(?:rollback-(\d+)|incomplete-(\d+)-[0-9a-f-]{36})$/.exec(name);
+            if (m && !pidAlive(Number(m[1] ?? m[2])))
+                fs.rmSync(path.join(path.dirname(installedDir), name), { recursive: true, force: true });
+        }
+    }
+    catch { }
     return { ok: true };
 }
 const PROVIDER_PREFIX = 'package/extensions/hermes-memesh/';

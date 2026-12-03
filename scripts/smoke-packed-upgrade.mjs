@@ -628,6 +628,6 @@ function removeThrowawayRoot(dir) {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   } catch (err) {
     if (err?.code !== 'ENOTEMPTY' && err?.code !== 'EBUSY' && err?.code !== 'EPERM') throw err;
-    console.log(`cleanup: left ${dir} behind (${err.code}) — a detached update-check child was still writing`);
+    console.log(`cleanup: left ${dir} behind (${err.code} during ${err.syscall} at ${err.path})`);
   }
 }
