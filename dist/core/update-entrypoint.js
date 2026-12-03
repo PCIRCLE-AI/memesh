@@ -180,8 +180,10 @@ function spawnCacheRefresh(dir, currentVersion, now) {
             return false;
         }
         const refresh = 'const { getUpdateCheck } = await import(process.argv[1]); await getUpdateCheck(process.argv[2], { preferFresh: true });';
+        const refreshDir = path.resolve(dir);
         const child = spawn(process.execPath, ['--input-type=module', '--eval', refresh, helperUrl.href, currentVersion], {
-            detached: true, stdio: 'ignore', env: { ...process.env }, windowsHide: true,
+            cwd: refreshDir, detached: true, stdio: 'ignore',
+            env: { ...process.env, MEMESH_DIR: refreshDir }, windowsHide: true,
         });
         child.once('error', failed);
         child.unref();

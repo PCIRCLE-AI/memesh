@@ -76,18 +76,19 @@ it('task_state without a project follows the launch root, then the workspace roo
       expect(refused.isError).toBe(true);
       expect(refused.text).toMatch(/^workspace_unavailable: .*did not return them/);
       expect(JSON.parse((await unreadable.call({ project: getProjectName(a) })).text).state.goal).toBe('ship A');
-      expect(unreadable.diagnostics()).toContain('roots/list failed');
-      expect(unreadable.diagnostics()).not.toContain('raw client diagnostic');
-      expect(unreadable.diagnostics().match(/roots\/list failed/g)).toHaveLength(1);
     } finally { await unreadable.client.close(); }
+    // stdout replies and stderr diagnostics travel on separate pipes.
+    expect(unreadable.diagnostics()).toContain('roots/list failed');
+    expect(unreadable.diagnostics()).not.toContain('raw client diagnostic');
+    expect(unreadable.diagnostics().match(/roots\/list failed/g)).toHaveLength(1);
 
     const timedOut = await session(runtime, { MEMESH_PROJECT_ROOT: a }, 'hangs');
     try {
       const refused = await timedOut.call({ goal: 'overwrite A while roots are unavailable' });
       expect(refused.isError).toBe(true);
       expect(refused.text).toMatch(/^workspace_unavailable: .*did not return them/);
-      expect(timedOut.diagnostics()).toContain('roots/list timed out');
     } finally { await timedOut.client.close(); }
+    expect(timedOut.diagnostics()).toContain('roots/list timed out');
 
     const conflicting = await session(runtime, { MEMESH_PROJECT_ROOT: a }, [b]);
     try {

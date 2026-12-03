@@ -11057,12 +11057,20 @@ async function dispatchAutoUpdate(pluginRoot, nowMs = Date.now(), options = {}) 
       try {
         if (prepared)
           windowsControlEntry(dir, true, prepared);
-        logFd = fs15.openSync(path13.join(dir, LOG_FILE), logFlags, 384);
-        if (!fs15.fstatSync(logFd).isFile())
+        const logPath2 = path13.join(dir, LOG_FILE);
+        logFd = fs15.openSync(logPath2, logFlags, 384);
+        const logStat = fs15.fstatSync(logFd);
+        if (!logStat.isFile())
           throw new Error("the update log is not a regular file");
+        if (process.platform !== "win32") {
+          const mode = logStat.mode & 4095;
+          if ((mode & 63) !== 0)
+            fs15.fchmodSync(logFd, mode & ~63);
+        }
         fs15.writeSync(logFd, `[${(/* @__PURE__ */ new Date()).toISOString()}] ${oneLine(line)}
 `);
-        ownerOnly(path13.join(dir, LOG_FILE));
+        if (process.platform === "win32")
+          ownerOnly(logPath2);
         return;
       } catch {
       } finally {
@@ -73645,10 +73653,12 @@ function spawnCacheRefresh(dir, currentVersion, now) {
       return false;
     }
     const refresh = "const { getUpdateCheck } = await import(process.argv[1]); await getUpdateCheck(process.argv[2], { preferFresh: true });";
+    const refreshDir = path17.resolve(dir);
     const child = spawn3(process.execPath, ["--input-type=module", "--eval", refresh, helperUrl.href, currentVersion], {
+      cwd: refreshDir,
       detached: true,
       stdio: "ignore",
-      env: { ...process.env },
+      env: { ...process.env, MEMESH_DIR: refreshDir },
       windowsHide: true
     });
     child.once("error", failed);

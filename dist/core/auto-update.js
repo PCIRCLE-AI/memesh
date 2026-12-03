@@ -1601,11 +1601,19 @@ export async function dispatchAutoUpdate(pluginRoot, nowMs = Date.now(), options
             try {
                 if (prepared)
                     windowsControlEntry(dir, true, prepared);
-                logFd = fs.openSync(path.join(dir, LOG_FILE), logFlags, 0o600);
-                if (!fs.fstatSync(logFd).isFile())
+                const logPath = path.join(dir, LOG_FILE);
+                logFd = fs.openSync(logPath, logFlags, 0o600);
+                const logStat = fs.fstatSync(logFd);
+                if (!logStat.isFile())
                     throw new Error('the update log is not a regular file');
+                if (process.platform !== 'win32') {
+                    const mode = logStat.mode & 0o7777;
+                    if ((mode & 0o077) !== 0)
+                        fs.fchmodSync(logFd, mode & ~0o077);
+                }
                 fs.writeSync(logFd, `[${new Date().toISOString()}] ${oneLine(line)}\n`);
-                ownerOnly(path.join(dir, LOG_FILE));
+                if (process.platform === 'win32')
+                    ownerOnly(logPath);
                 return;
             }
             catch { }
