@@ -2,11 +2,16 @@
 
 ## [Unreleased]
 
+## [4.13.2] — 2026-12-04
+
 - Recall keeps memory content visible when conflicts or relations are numerous, reports how many details fit, and limits CLI JSON and MCP recall output to 32 KiB.
 - Lesson guards now limit pattern matching time in Bash, Edit and Write hooks. A skipped guard leaves a diagnostic so you can identify the affected lesson.
 - Capture distinguishes database contention and commits made in another worktree from capture failures. Read-only databases skip write repairs.
 - Import reports discarded metadata and distinguishes archived imports from trusted active memories. Setup and repair prompts handle end-of-input cleanly.
-- Configuration reads are size-limited. A mistyped session limit now shows the fallback used at startup.
+- Work-pattern reports respect the same project scope as recall. Session briefings avoid repeating memory titles already shown.
+- Message send results for Claude Code explain how to check for a read or reply after a session resumes.
+- If an npm-global update fails, MeMesh verifies that the previous version was restored before reporting rollback success. Status distinguishes an installed version ahead of npm's stable release.
+- Configuration reads are size-limited. An invalid session limit shows the fallback used at startup. Empty memory tags and invalid analytics windows are rejected.
 
 ## [4.13.1]
 

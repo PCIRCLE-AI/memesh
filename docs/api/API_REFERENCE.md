@@ -1,7 +1,7 @@
 # MeMesh Plugin -- API Reference
 
 **Protocol**: Model Context Protocol (MCP) over stdio
-**Version**: 4.13.1
+**Version**: 4.13.2
 **Compatibility**: Claude Code, Codex, and other MCP clients that can launch the local stdio server. Hosted chat products need a separate bridge; they do not connect to this local server automatically.
 
 **Native Integrations**: Beyond MCP, MeMesh integrates as a native memory provider for Hermes Agent (Python `MemoryProvider` plugin). This path is not an HTTP bridge. See [docs/platforms/](../platforms/) for platform-specific guides.
@@ -1569,13 +1569,13 @@ Manage the demo data: `seed` inserts the demo tour dataset (every entity carries
 
 ### GET /v1/analytics/pm
 
-Returns PM-framed metrics: decision velocity, knowledge-graph connectedness, and staleness indicators. Designed fthrough the CLI PM Analytics panel.
+Returns decision velocity, knowledge-graph connectedness, and staleness metrics.
 
 **Query parameters:**
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| `window` | number | 30 | Lookback window in days for velocity calculations |
+| `window` | integer | 30 | Lookback window in days for velocity calculations, from 1 to 365. Invalid values return HTTP 400. |
 
 **Response:**
 
