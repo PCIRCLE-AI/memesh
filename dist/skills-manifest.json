@@ -328,13 +328,13 @@
     },
     {
       "path": "skills/memesh-review/SKILL.md",
-      "sha256": "9aed2a0eb6cea4915e4fe89872043e731480c7508037c6f399d8b6a502478053",
-      "bytes": 3678
+      "sha256": "a611fce47f51e3ef4622b22ba80022eb5fed999a5f5f87126bae639f0cd1f964",
+      "bytes": 3794
     },
     {
       "path": "skills/memesh/SKILL.md",
-      "sha256": "c54b70e91ac23bbeb9beb0d41633fec0a58f4a12e876d5b2014e2bb92136c39e",
-      "bytes": 23655
+      "sha256": "35b1a12dc786c6330e9db11ba1bd86fdf6d281c12f23dedeb494c02be0fd3d46",
+      "bytes": 22720
     }
   ]
 }
