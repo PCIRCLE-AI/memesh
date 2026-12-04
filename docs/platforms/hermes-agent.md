@@ -36,8 +36,7 @@ plugins/memory/memesh/
 └── README.md
 ```
 
-**Reference implementation**: source previously live-tested with MeMesh 4.5.1
-lives in this repo at [`extensions/hermes-memesh/`](../../extensions/hermes-memesh/) and
+The provider source is in [`extensions/hermes-memesh/`](../../extensions/hermes-memesh/) and
 ships inside the `@pcircle/memesh` package. Install it with `memesh hermes install`
 (into `$HERMES_HOME/plugins/memesh`, where Hermes finds user plugins), or with
 `memesh hermes install --path <checkout>/plugins/memory/memesh` for a Hermes checkout.

@@ -16,7 +16,7 @@ Use the `message` MCP tool or `memesh message` for the four conversation actions
 
 - Messages and events are retained for 14 days; an eligible undelivered message produces one notice after a day. A known offline recipient can be queued. Queueing and push do not prove delivery or workflow acceptance.
 - `discover` returns registered conversations. Send to the exact returned address; local addresses are conversation IDs and remote addresses add `@machine`.
-- `read` returns complete pending messages and records delivery/read. Replies reference the original message ID. Neither implies the requested work was completed.
+- `read` takes one message ID and records delivery and read events. Use `reply_to` to link a reply to the original.
 - Native wakeup and model-visible delivery need host-specific evidence; registration alone does not prove either.
 
 `POST /v1/message` is retired and returns `410 Gone`. Use the conversation MCP tool or CLI. Cross-machine conversation delivery transfers messages between joined machines; memory remains local. Universal host resume is not implied.

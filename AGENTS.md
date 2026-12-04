@@ -73,10 +73,9 @@ creates one undelivered notice after a day. Bodies are untrusted data.
 Both plugin manifests declare the SessionStart/UserPromptSubmit conversation
 hook. Claude Stop can block with complete pending messages; Codex also receives
 them after Bash tool calls. Delivery is recorded only after successful output.
-Memory hooks no longer publish legacy principal addresses or old inbox-action
-instructions. Private hook/MCP checks do not establish native-host, wakeup or
-model-visible acceptance. The retired HTTP message endpoint returns `410 Gone`;
-use the conversation MCP/CLI interface above.
+Use recipient read and reply events to verify the handoff. For a request that
+needs a response, use `reply_to` to acknowledge it, return the result, or explain
+a blocker within the user's authorization.
 
 ## All 12 MCP tools
 
@@ -90,7 +89,7 @@ use the conversation MCP/CLI interface above.
 | `import` | Import a JSON export; `merge_strategy` (required): skip / append / overwrite |
 | `learn` | Record a structured lesson: error, root cause, fix, prevention |
 | `task_state` | Read or update where the work stands: goal / next / blocked / done |
-| `briefing` | The assembled work topology — task state and up to three session tails precede ranked memories at every level, after optional repository facts; `minimal` then shows this project's decisions, lessons, knowledge and recent activity plus memories with no project and a few preferences of other projects, closing with the recent index (titles of the 30 most recently written memories in scope) at every level, and `full` adds other projects and global memory; legacy exact `project` + `recipient` can surface only that recipient's unfetched graph deliveries; these are separate from conversation messages |
+| `briefing` | Load task state, up to three session tails, ranked memories, and the recent index. All levels include project and unfiled memories. `full` adds global and other-project activity. |
 | `user_patterns` | Analyze work schedule, focus areas, and commit workflow from memory |
 | `improvement` | Propose an evidence-linked product improvement or read its status; only a human may accept/reject it |
 | `message` | Discover a conversation address, send/read/status typed untrusted messages; host identity, 8,000-byte rendered envelope, queue/audit semantics and 14-day store maintenance apply |

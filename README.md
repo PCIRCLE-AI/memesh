@@ -44,9 +44,7 @@ memesh doctor
 
 If `memesh doctor` reports database damage, stop your AI tools and run `memesh repair`. It preserves a verified damaged copy, salvages readable memories, and checks the replacement first. A built-in Node recovery path works without a usable system `sqlite3`; `memesh repair --from-backup` uses the newest verified memory backup instead. Restart your AI tools afterwards.
 
-**Updates are automatic.** MeMesh installs new releases by itself (every version) after checking the release's provenance and backing up your database. It waits up to three days for running sessions to end; after that it may update while they are still running. It is on by default when HOME matches the system account home (or no account-home entry exists), including containers and other database locations. CI and a different test/sandbox HOME default to off; an explicit setting in that environment can enable it, while an account-level off always wins. Turn it off with `memesh config set autoUpdate off`; update right now with `memesh update`; repair a damaged plugin with `memesh update --reinstall`; `memesh doctor` shows what it did.
-
-**Windows npm-global 4.12.0:** Install 4.13.0 once with npm, then use `memesh update` for later releases. [Upgrade instructions](llms-install.md#updates)
+MeMesh checks and installs updates automatically by default. Run `memesh update` to update now. The [update guide](llms-install.md#updates) covers controls, repair, and the one-time upgrade from Windows npm-global 4.12.0.
 
 `PCIRCLE-AI/memesh` is the GitHub repository that supplies the marketplace. `memesh@pcircle-memesh` selects the `memesh` plugin from the `pcircle-memesh` marketplace.
 
