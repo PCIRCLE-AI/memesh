@@ -1,6 +1,6 @@
 ---
 name: memesh
-description: "Use MeMesh to remember, recall, and manage AI knowledge across sessions, and to exchange task-focused messages with local agents. Triggers when the user asks to remember something, recall past decisions, forget outdated info, learn from mistakes, analyze work patterns, contact another agent, or handle a memesh_message or memesh_message_notice notification. Also triggers when the user asks \"what do you remember\", \"where did we leave off\", or wants to catch up on a project; when a session starts and project context is needed; and proactively when you make decisions, learn user preferences, fix bugs, learn lessons, or owe another agent a requested result or disposition."
+description: Use MeMesh to load project context, save decisions and lessons, find or manage memories, and read or reply to agent messages and notices.
 user-invocable: true
 ---
 
@@ -55,7 +55,7 @@ Call the `briefing` MCP tool or run `memesh briefing`. After optional repository
 facts, task state precedes the latest trusted assistant reply from up to
 three sessions in this project and its aliases. Each tail including its header
 and handle is limited to 600 UTF-8 bytes; old and unknown ages remain visible.
-Verify claims against current files before acting. Every level includes fresh
+Verify claims against current files before acting. Every level includes dated
 task state, project and no-project memories, and the recent index; `full` also
 includes global memory and other projects' recent activity. Task-state fields remain visible with their stated date or an unknown-date
 label; `memesh task` reads the full record.
@@ -67,11 +67,7 @@ the remaining room. SessionStart also reserves its project line and full-level
 work-package notice; briefing does not add that notice.
 `memesh briefing --index` returns the standalone durable-memory
 catalog with its own 40-line / 3072-byte caps; use `recall` for omitted memories.
-Generic briefing has no conversation-recipient identity. Use `message`
-`discover` and `status` for the new conversation store. Exact-project/recipient
-briefing notices still refer to the legacy graph inbox. If such a notice
-asks for retired actions, keep it pending and report the migration gap;
-the current conversation tool cannot consume the legacy message id.
+Use `message` for conversation delivery.
 Exception: when a MeMesh session-start hook has already injected this block
 (Claude Code; the Codex plugin once Codex runs its hooks), do not call it again unless the block is
 missing from your context (see "What's Already Automatic").
@@ -87,11 +83,7 @@ Record ONLY what the user actually said. State is injected at every
 briefing level with its stated date or an unknown-date label. If it was not said,
 leave the field out.
 
-**SESSION END or milestone → make the task state match reality.**
-`memesh task` (no flags) always shows the complete stored state — not
-necessarily what the next session will be told, which depends on freshness
-and the `briefing` level. If "next" is now done, record what is actually
-next; if the blocker cleared, clear it.
+Use `memesh task` to inspect the complete stored state.
 
 **USER ASKS "what do you remember / where were we" → briefing, then relay.**
 Run `memesh briefing` (or `--project <name>`) and answer from it. For specific
@@ -110,6 +102,10 @@ uses the local FTS5 keyword index for words and exact lookups for `ids`
 ## Conversation messages
 
 Use `message` for an exact-recipient conversation handoff. The MCP/CLI schema has exactly four actions: `discover` lists registered conversation addresses and host presence; `send` takes `recipient`, `kind` (`task`, `question`, `review_request`, `result`), `body`, and optional `reply_to`; `read` takes `message_id` and records delivery/read; `status` returns this host's sent/received messages and audit events.
+
+Check the message ID and any existing reply before responding. When a request
+needs a response, use `reply_to` to acknowledge it, return the result, or
+explain a blocker within the user's authorization.
 
 The host derives identity. Do not provide project, sender, privacy, idempotency, target-kind, payload, or receipt fields. The complete rendered envelope is limited to 8,000 UTF-8 bytes. Unknown recipients are rejected before storage. Oversized sends to known recipients are rejected and audited. A known offline recipient is queued. Queued is not delivery, read, reply, completion, wakeup, or authorization.
 

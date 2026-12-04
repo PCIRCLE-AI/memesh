@@ -77,9 +77,14 @@ If both computers already have a supported MeMesh install and you have configure
 memesh network pair --ssh work-laptop --name laptop --person alex
 ```
 
-`work-laptop` must be an existing SSH alias with a verified host key; pairing refuses passwords, prompts, forwarding and unknown host keys. It first reads the target's MeMesh status, then creates one short-lived invite and sends it only through encrypted SSH stdin. It never puts the invite in an argument, shell history or normal output. An exact existing member is confirmed without minting an invite; a target in another network is left unchanged. A success requires the target bridge to be observed running—recorded membership with no live bridge is reported as partial, not a successful pair. If the final reply is lost, MeMesh reads both statuses and may retry that same invite once only when the target is still unjoined; it never mints another invite automatically. Pairing is an explicit owner action: it does not select an SSH host, leave a network, replace a member, or run commands supplied by a peer.
+Use MeMesh 4.13.1 or later on both computers and run pairing from the network
+owner. The SSH alias needs a verified host key and must connect without prompts.
+Pairing passes a short-lived invite through encrypted SSH input and confirms
+the target bridge is running. Use the manual `link` and `join` flow above when
+trusted SSH is unavailable.
 
-The remote endpoint is internal (`memesh network pair --accept`) and is used only by the fixed SSH command above. A target that lacks this pairing protocol must be updated first; use the existing manual `link` / `join` flow when SSH is not already trusted.
+Check machine membership with `memesh network status --json` independently of
+SSH reachability and local conversation registration.
 
 Discover a registered address before sending. MeMesh sends the explicit message
 and its envelope. The memory database stays on this computer.

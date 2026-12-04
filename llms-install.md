@@ -194,7 +194,7 @@ npm-global installs, the Claude Code plugin and the Codex plugin are all covered
   Claude Code plugin installs the dependencies with `npm ci` from the lockfile of
   the release commit; the Codex plugin is installed from a self-contained bundle.
 - **Manual npm installs** resolve dependency ranges; only the verified updater applies the release's `memesh-lock.json` pins.
-- **Windows and npm-global 4.12.0**: With the user's approval, run `npm install -g @pcircle/memesh@4.13.0` once. Use `memesh update` for later releases.
+- **Windows with npm-global 4.12.0**: Run `npm install -g @pcircle/memesh@4.13.0` once, then run `memesh update` to reach the current release.
 - **Claude Code plugin on Windows**: Repair or update from a shell with Bash on `PATH`. The updater reports an error if Bash is unavailable.
 - **See what it did**: `memesh doctor` (row "Automatic updates").
 - **Update right now**: `memesh update` (same checks, no waiting).

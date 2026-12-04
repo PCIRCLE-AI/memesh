@@ -42,7 +42,7 @@ memesh doctor
 
 [Hướng dẫn cài đặt và cập nhật](llms-install.md) · [Các tích hợp khác](docs/platforms/README.md)
 
-**Windows với 4.12.0 cài toàn cục bằng npm:** Sau khi 4.13.0 có trên npm, cập nhật một lần bằng npm. [Hướng dẫn cập nhật](llms-install.md#updates)
+MeMesh mặc định tự kiểm tra và cài đặt bản cập nhật. Chạy `memesh update` để cập nhật ngay. [Hướng dẫn cập nhật](llms-install.md#updates) giải thích cách cấu hình, sửa lỗi và nâng cấp một lần từ bản 4.12.0 cài toàn cục bằng npm trên Windows.
 
 `PCIRCLE-AI/memesh` là kho GitHub cung cấp marketplace. `memesh@pcircle-memesh` chọn plugin `memesh` từ marketplace `pcircle-memesh`.
 

@@ -10,8 +10,7 @@ The worker is **not** a MeMesh host, and it must not become one:
 - Its output is untrusted by policy.
 - The sandbox has no MCP tools. Its only network peer is a gateway made for
   that one task.
-- `memesh serve` listens on loopback only. The worker's machine cannot reach
-  it.
+- `memesh serve` binds to loopback by default. Keep it local for this setup.
 
 So the worker never writes memory. What MeMesh keeps instead is a record of
 the **delegation**: what was asked, what came back, and whether you (the

@@ -91,9 +91,9 @@ memesh remember --name "missing-knowledge" --type decision --obs "..." --why "th
 
 ### Step 4: Verify
 
-```bash
-memesh recall --limit 5 --json    # confirm changes took effect
-```
+Read the affected memory with `recall({ ids: [ID] })` or
+`memesh recall --ids ID --json`. Confirm the edited content or archived status.
+If you lack an ID, search by name in the same project.
 
 ## Tips
 

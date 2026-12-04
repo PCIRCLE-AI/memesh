@@ -109,7 +109,7 @@ docs/                # ARCHITECTURE.md, api/API_REFERENCE.md
 | `session-summary.js` | Stop | captures the last assistant reply for later conversation tails; note ingestion (`_stop-notes`) |
 | `stop-message-gate.js` | Stop | Claude-Code-only: block the stop once per waiting agent-message id (#468) |
 | `post-commit.js` | PostToolUse Bash | git commit tracking |
-| `user-prompt-intent.js` | UserPromptSubmit | waiting-message reminder, private marker renewal |
+| `user-prompt-intent.js` | UserPromptSubmit | captures redacted user prompts when automatic capture is on |
 | `prompt-recall.js` | UserPromptSubmit | inject up to two eligible keyword-search results with titles, content and `[mem:id]`, within a shared 4096 UTF-8 byte rendered block |
 
 `scripts/hooks/_shared.js`, `_claude-channel.js`, `_clear-alias.js` and `_stop-notes.js`
@@ -117,6 +117,13 @@ are helpers, not hook commands. Conversation hooks bind the actual host session 
 automatic updates are off, and by `memesh update` when asked by hand; there is no consent step. It is not registered in the manifest.
 
 ---
+
+### Codex hooks
+
+The [Codex manifest](.codex-plugin/plugin.json) also runs:
+
+- `codex-plan-activity.js` before and after Bash and after `update_plan`. It records plan activity and shell checkpoints for [continuation](src/core/continuation.ts).
+- `codex-busy-message-notice.js` after Bash to surface pending messages during a busy turn.
 
 ## Core modules (navigation map)
 

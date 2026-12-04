@@ -27,8 +27,7 @@ the [bearer-token requirements](https://github.com/PCIRCLE-AI/memesh/blob/main/d
 - [Universal HTTP guide](https://github.com/PCIRCLE-AI/memesh/blob/main/docs/platforms/universal.md): connect a local script or app.
 - [ChatGPT bridge](https://github.com/PCIRCLE-AI/memesh/blob/main/docs/platforms/chatgpt.md) and [Gemini bridge](https://github.com/PCIRCLE-AI/memesh/blob/main/docs/platforms/gemini.md): optional bridge
   setups, not native local access from the hosted chat page.
-- [Hermes Agent](https://github.com/PCIRCLE-AI/memesh/blob/main/docs/platforms/hermes-agent.md): optional native MemoryProvider integration;
-  its recorded live test used MeMesh 4.5.1. Verify current host compatibility.
+- [Hermes Agent](https://github.com/PCIRCLE-AI/memesh/blob/main/docs/platforms/hermes-agent.md): native memory provider setup and verification.
 - [DeepSeek worker](https://github.com/PCIRCLE-AI/memesh/blob/main/docs/platforms/deepseek-worker.md): optional delegated worker, not a MeMesh host.
 
 The standalone Web Dashboard was removed in 4.11.0. Claude Code and Claude

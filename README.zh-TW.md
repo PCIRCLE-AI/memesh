@@ -44,7 +44,7 @@ memesh doctor
 
 若 `memesh doctor` 回報資料庫損毀，先關閉 AI 工具，再執行 `memesh repair`。它會保存核對過的損毀副本、救援可讀記憶，檢查新檔後才替換；系統 `sqlite3` 無法使用時會改用內建 Node 救援。也可用 `memesh repair --from-backup` 還原最新且通過檢查的記憶備份。完成後重新開啟 AI 工具。
 
-**Windows 上透過 npm 全域安裝的 4.12.0** 請等 4.13.0 上架後，用 npm 升級一次。[更新指南](llms-install.md#updates)
+MeMesh 預設會自動檢查並安裝更新。可執行 `memesh update` 立即更新。[更新指南](llms-install.md#updates)說明設定、修復和 Windows npm 全域安裝 4.12.0 的一次性升級步驟。
 
 `PCIRCLE-AI/memesh` 是提供 marketplace 的 GitHub 儲存庫；`memesh@pcircle-memesh` 表示從 `pcircle-memesh` marketplace 安裝 `memesh` 插件。
 
